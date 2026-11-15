@@ -8,6 +8,8 @@
 
 All paths are relative to `model/`. SHA-256 values below were computed from the working tree on 2026-11-15.
 
+*Update 2026-11-15 (Phase A, live-inference cooldown fix; see `reports/LIVE_INFERENCE_RELIABILITY_AUDIT.md`, "Implementation update"): only the `configs/inference.yaml` hash in §3 changed. Every other hash in this document was re-computed and still matches. No checkpoint, dataset, split, vocabulary or preprocessing configuration was changed. The inference configuration is not part of the checkpoint contract, so the change needs no re-export.*
+
 ## 1. Problem
 
 The working inference baseline and everything needed to re-check it are git-ignored (`.gitignore`: `*.pt`, `/models/*` except `*.json`, `data/landmarks/**/arrays/`, webcam `landmarks.npz`, `reports/**/*.npz`). They exist on one laptop and in one external backup folder. As a result:
@@ -59,7 +61,7 @@ A checkpoint is only valid together with the exact code and configuration it was
 | Vocabulary | dev_100, `vocabulary_sha256` `9c2a943b28dc4c969665505b0fa4d372d3bbf981fbd0c6189551a48e1da5f743` | `data/sequences/label_mapping_dev_100.json` (file SHA-256 `9db232a7…`); recorded in the checkpoint as `label_mapping_sha256` |
 | Code commit | the commit the release tag points to (not yet created) | git |
 | Preprocessing configuration | `configs/step2_landmarks.yaml` SHA-256 `a8bcc94d8afd5b052db83fdf8a58db5c3cbefb80e0627c7d06c7fae9c6d157fb`; `configs/step3_sequences.yaml` SHA-256 `a15764687ffe4bc496eae1f091a20f6ed61a4f38cca3c543f72d52e99b3a89a4`; checkpoint `preprocessing.feature_names_sha256` `dedbfb8aed75ab0b163a463d1c2082e0bb9556cfb45c68b636bf04a4a2cd7c9e` | configs; checkpoint |
-| Inference configuration | `configs/inference.yaml` SHA-256 `ee57646f558069de7ab5f4f87f30d6fa366417a40c136e18bedd59078cfc8f56` | config |
+| Inference configuration | `configs/inference.yaml` SHA-256 `d8005ad0a983cd1feee5082b9305b138a24df18f324c4857013b464b86466f15` (refreshed 2026-11-15 after Phase A set `postprocess.cooldown_s: 0.5`; the earlier value `ee57646f558069de7ab5f4f87f30d6fa366417a40c136e18bedd59078cfc8f56` was the `cooldown_s: 0.0` file at commit `67e6841`) | config |
 | Environment | Python 3.12.6; torch 2.14.1; mediapipe 0.10.21; numpy 1.26.4; av 18.1.0; opencv-contrib-python 4.11.0.86; scikit-learn 1.9.1; pandas 3.0.6; pyarrow 25.0.1; PyYAML 6.0.3 (macOS arm64, CPU) | `pip freeze` of `model/.venv` |
 | Checkpoint hashes | SHA-256 of every file in the release (§2) | manifest (§5) |
 

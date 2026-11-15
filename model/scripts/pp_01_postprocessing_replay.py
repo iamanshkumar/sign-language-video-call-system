@@ -5,7 +5,9 @@
 Replays the saved landmarks of the core webcam development sessions (S3, S4, 5a, 5b, 5c-1, 5c-2; one signer,
 >= 25 fps; reports/e0/webcam_replay_set) through StreamingRecognizer with the live model of each session
 (the exported baseline BiLSTM candidate) and a predeclared grid of post-processing settings, changing one
-setting at a time from the live defaults (cooldown 0, threshold 0, smoothing off):
+setting at a time from the live defaults of the time (cooldown 0, threshold 0, smoothing off; at the time of this
+experiment, the live cooldown default was 0.0 seconds. The current live default is 0.5 seconds, configs/inference.yaml;
+the grid and its baseline below are unchanged):
 - cooldown_s in {0.0, 0.5, 1.0}  (a segment starting within cooldown_s of the previous one is not emitted);
 - confidence_threshold in {0.0, 0.4, 0.57, 0.7}  (0.57 = threshold chosen on validation for 80 % precision,
   reports/step6/calibration_hands_pose_w30_bilstm_e100_s3.json).

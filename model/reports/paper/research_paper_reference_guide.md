@@ -322,6 +322,9 @@ Status codes: **KEEP**, **UPDATE**, **INCOMPLETE**, **RESTART**. 35 items audite
   threshold (evaluated at 0.4 / 0.57 / 0.7), **cooldown** (segment starting within 0.5 or 1.0 s of the previous one is
   classified but not emitted), majority-vote smoothing (**implemented, not evaluated**). The 0.57 threshold was chosen
   on validation for 80 % precision (`reports/step6/calibration_hands_pose_w30_bilstm_e100_s3.json`).
+- *Note 2026-11-15: "off by default" describes the configuration of the paper experiments. At the time of this
+  experiment, the live cooldown default was 0.0 seconds. The current live default is 0.5 seconds
+  (`configs/inference.yaml`); threshold and smoothing remain off. The paper's results are unchanged.*
 
 ### B.26 V.G Real-Time Inference — RESTART
 - Browser extraction, FastAPI, per-session buffers, forwarding to remote participant — not implemented.

@@ -3,8 +3,14 @@
   PYTHONPATH=src .venv/bin/python scripts/paper_02_pipeline_figure.py --out reports/paper/draft
 
 Writes F1_pipeline.{svg,pdf,png}. Line style encodes status, taken from the repository state:
-solid = implemented and used for the reported results; dashed = implemented, evaluated offline only (not in
-the live pipeline / defaults off); dotted grey = proposed or not implemented. Refuses to overwrite.
+solid = implemented and used for the reported results; dashed = implemented, evaluated offline only (by replay,
+not in a live camera session; may be on or off in the live defaults); dotted grey = proposed or not implemented.
+Refuses to overwrite.
+
+Note (2026-11-15): the Post-processing box was updated after Phase A set the live default cooldown to 0.5 s
+(configs/inference.yaml). The committed F1_pipeline.{pdf,png} in reports/paper/draft were generated on
+2026-10-27 and still read "OFF in live defaults", which was true when the paper's results were produced; they
+are paper artifacts and were not regenerated.
 """
 from __future__ import annotations
 
@@ -75,7 +81,7 @@ def draw(out: Path) -> list[Path]:
     box(ax, 3.5, yB, 2.9, 2.6, "MediaPipe Holistic", "per frame\n28.5 ms median\n(CPU laptop)", "impl")
     box(ax, 6.8, yB, 3.1, 2.6, "Segmentation", "hand-activity segments:\npre-roll 0.5 s, end after\n0.4 s without hands,\ncap 4.0 s", "impl")
     box(ax, 10.3, yB, 3.1, 2.6, "Classifier", "training preprocessing,\nW = 30; baseline BiLSTM\n(261 features)\n1.68 ms per sign", "impl")
-    box(ax, 13.8, yB, 3.2, 2.6, "Post-processing", "cooldown, confidence\nthreshold: replay-evaluated,\nOFF in live defaults;\nsmoothing not evaluated", "offline")
+    box(ax, 13.8, yB, 3.2, 2.6, "Post-processing", "replay-evaluated only:\ncooldown 0.5 s ON in live\ndefaults; threshold OFF;\nsmoothing not evaluated", "offline")
     box(ax, 17.4, yB, 2.4, 2.6, "Word label", "emitted ~0.44-0.46 s\nafter hands are\nlowered", "impl")
     box(ax, 20.2, yB, 2.6, 2.6, "Video call", "Next.js + WebRTC\ncalls exist; FastAPI\ninference service and\ndelivery: NOT built", "proposed")
     for x1, x2 in ((3.1, 3.5), (6.4, 6.8), (9.9, 10.3), (13.4, 13.8), (17.0, 17.4)):
@@ -87,7 +93,7 @@ def draw(out: Path) -> list[Path]:
     # legend
     lx, ly = 0.2, 0.25
     for i, (k, lab) in enumerate((("impl", "implemented, used for reported results"),
-                                  ("offline", "implemented, evaluated offline only / off by default"),
+                                  ("offline", "implemented, evaluated offline (replay) only"),
                                   ("proposed", "proposed or not integrated"))):
         s = STYLE[k]
         ax.add_patch(FancyBboxPatch((lx, ly + i * 0.62), 0.7, 0.4, boxstyle="round,pad=0.02", linestyle=s["ls"],

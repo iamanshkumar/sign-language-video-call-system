@@ -541,6 +541,97 @@ def test_cooldown_suppresses_continuations_but_is_off_by_default(rec):
         StreamingRecognizer(rec, 640, 480, cooldown_s=-1)
 
 
+# ---------------------------------------------------------------- cooldown regressions (Phase A)
+INFERENCE_CFG = load_yaml(PROJECT_ROOT / "configs" / "inference.yaml")
+FPS32 = 32.0  # 1/32 s is exact in binary floating point, so cooldown gaps can be asserted exactly
+
+
+def _always(monkeypatch, rec, label="alpha"):
+    """Scripted classifier: every segment is accepted with the same label, whatever its length.
+    Isolates the cooldown logic from the model and from the training rejection rules."""
+    monkeypatch.setattr(rec, "predict_raw", lambda raw: Prediction("ok", label, 0, 0.9, ((label, 0.9),)))
+
+
+def test_live_config_default_cooldown_is_half_a_second(rec):
+    """configs/inference.yaml is what the live tools (s6_01, s6_03, s6_02) pass to StreamingRecognizer."""
+    assert INFERENCE_CFG["postprocess"]["cooldown_s"] == 0.5
+    sr = StreamingRecognizer(rec, 640, 480, **INFERENCE_CFG["segmentation"], **INFERENCE_CFG["postprocess"])
+    assert sr.cooldown_s == 0.5
+
+
+def test_live_config_suppresses_forced_cut_duplicate(rec):
+    """One long sign (6 s of hands) under the live settings: cut at max_segment_s, the continuation
+    is classified but not emitted, so the user sees exactly one answer."""
+    sr = StreamingRecognizer(rec, 640, 480, **INFERENCE_CFG["segmentation"], **INFERENCE_CFG["postprocess"])
+    evs, _ = _stream(sr, [(0.5, False), (6.0, True), (1.0, False)])
+    assert len(evs) == 2 and evs[0].forced and not evs[1].forced
+    assert all(e.prediction.status == "ok" for e in evs)
+    assert not evs[0].suppressed and evs[0].emitted == evs[0].prediction.label
+    assert evs[1].suppressed and evs[1].emitted is None
+    assert [e.emitted for e in evs if e.emitted is not None] == [evs[0].prediction.label]
+
+
+def test_suppressed_continuations_keep_extending_the_cooldown(rec):
+    """A 10 s hand run with max_segment_s 4 is cut twice. Each accepted-but-suppressed continuation
+    moves the cooldown timer, so the third piece is suppressed too (only one emission per sign)."""
+    sr = StreamingRecognizer(rec, 640, 480, cooldown_s=0.5)
+    evs, _ = _stream(sr, [(0.5, False), (10.0, True), (1.0, False)])
+    assert [e.forced for e in evs] == [True, True, False]
+    assert all(e.prediction.status == "ok" for e in evs)
+    assert [e.suppressed for e in evs] == [False, True, True]
+    assert evs[2].first_hand_s - evs[0].end_s > 0.5          # only the previous continuation is close
+    assert sum(e.emitted is not None for e in evs) == 1
+
+
+def test_rejected_fragment_does_not_suppress_the_next_sign(rec):
+    """A 4-frame hand flicker is rejected (too_few_decoded_frames). The real sign starts 0.125 s
+    after the flicker's segment closed: inside the cooldown, but the flicker is not a sign, so it
+    must not start the cooldown."""
+    sr = StreamingRecognizer(rec, 640, 480, pre_roll_s=0.0, cooldown_s=0.5)
+    evs, _ = _stream(sr, [(1.0, False), (4 / 32, True), (16 / 32, False), (1.5, True), (1.0, False)], fps=FPS32)
+    flicker, sign = evs
+    assert flicker.prediction.status == "rejected" and flicker.prediction.reason == "too_few_decoded_frames"
+    assert sign.first_hand_s - flicker.end_s == 4 / 32                       # well inside the cooldown
+    assert sign.prediction.status == "ok"
+    assert not sign.suppressed and sign.emitted == sign.prediction.label
+
+
+def test_rejected_fragment_does_not_chain_suppression(rec):
+    """Sign A, a rejected flicker right after it, then sign B. B starts 0.125 s after the flicker
+    closed but 0.75 s after A closed: the cooldown is measured from A, so B is emitted."""
+    sr = StreamingRecognizer(rec, 640, 480, pre_roll_s=0.0, cooldown_s=0.5)
+    spans = [(0.5, False), (1.5, True), (16 / 32, False), (4 / 32, True), (16 / 32, False), (1.5, True), (1.0, False)]
+    a, flicker, b = _stream(sr, spans, fps=FPS32)[0]
+    assert a.prediction.status == "ok" and a.emitted is not None
+    assert flicker.prediction.status == "rejected" and flicker.emitted is None
+    assert b.first_hand_s - flicker.end_s == 4 / 32 and b.first_hand_s - a.end_s == 24 / 32
+    assert not b.suppressed and b.emitted == b.prediction.label
+
+
+@pytest.mark.parametrize("rest_frames, gap, suppressed", [(27, 15 / 32, True), (28, 16 / 32, False)])
+def test_cooldown_is_measured_from_previous_segment_end(rec, monkeypatch, rest_frames, gap, suppressed):
+    """The gap is the next segment's first hand frame minus the previous segment's last frame
+    (end_s, which already includes the end_rest_s tail), not its last hand frame. A gap of exactly
+    cooldown_s is not suppressed."""
+    _always(monkeypatch, rec)
+    sr = StreamingRecognizer(rec, 640, 480, cooldown_s=0.5)
+    a, b = _stream(sr, [(1.0, False), (1.0, True), (rest_frames / 32, False), (1.0, True), (1.0, False)], fps=FPS32)[0]
+    assert b.first_hand_s - a.end_s == gap                       # exact: all times are multiples of 1/32
+    assert b.first_hand_s - a.last_hand_s >= 0.5                  # from the last hand frame, never suppressed
+    assert b.suppressed is suppressed and (b.emitted is None) is suppressed
+    assert a.emitted == "alpha" and not a.suppressed
+
+
+def test_separately_segmented_repeat_of_the_same_sign_is_emitted(rec, monkeypatch):
+    """A genuine repeat ("more ... more") with a real rest between the two segments emits twice with
+    the live config: pass-through smoothing repeats labels and the cooldown has expired."""
+    _always(monkeypatch, rec, "more")
+    sr = StreamingRecognizer(rec, 640, 480, **INFERENCE_CFG["segmentation"], **INFERENCE_CFG["postprocess"])
+    evs, _ = _stream(sr, [(1.0, False), (1.2, True), (1.0, False), (1.2, True), (1.0, False)])
+    assert len(evs) == 2 and evs[1].first_hand_s - evs[0].end_s >= sr.cooldown_s
+    assert [e.emitted for e in evs] == ["more", "more"] and not any(e.suppressed for e in evs)
+
+
 def test_first_hand_time_excludes_pre_roll(rec):
     sr = StreamingRecognizer(rec, 640, 480, pre_roll_s=0.5)
     evs, _ = _stream(sr, [(1.0, False), (1.5, True), (1.0, False)])
@@ -705,3 +796,38 @@ def test_active_motion_crop_rule_and_no_overwrite(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="not empty"):
         m.main()
     assert (tmp_path / "out" / "x").read_text() == "keep"
+
+
+# ---------------------------------------------------------------- cooldown on the frozen replay set
+def _core_replay_paths():
+    e02 = _load_script("e0_02_webcam_replay_set")
+    return [PROJECT_ROOT / e02.R / f for k, (f, _, core) in e02.SESSIONS.items() if core]
+
+
+@pytest.mark.skipif(not all((p / "landmarks.npz").exists() for p in _core_replay_paths()),
+                    reason="private webcam landmarks of the core replay sessions not present")
+def test_live_cooldown_on_core_replay_set_removes_duplicates_without_losing_answers():
+    """Regression on the 6 core sessions (92 core-valid attempts, signer S01): with the live config's
+    cooldown, 0 attempts have duplicate emissions and the 37 correct first answers are unchanged.
+    The recorded sessions ran with cooldown 0, so it is passed as an override."""
+    import pandas as pd
+
+    from asl.inference.evaluation import assign_events
+
+    rp, pp, e02 = (_load_script(n) for n in ("s6_05_replay_session", "pp_01_postprocessing_replay", "e0_02_webcam_replay_set"))
+    man = pd.read_csv(PROJECT_ROOT / "reports" / "e0" / "webcam_replay_set" / "manifest.csv")
+    excluded = {(r.session, r.attempt) for r in man.itertuples() if isinstance(r.excluded, str) and r.excluded}
+    cd = INFERENCE_CFG["postprocess"]["cooldown_s"]
+    rows = {0.0: [], cd: []}
+    for key, (folder, _, core) in e02.SESSIONS.items():
+        if not core:
+            continue
+        for c in rows:
+            events, _, attempts = rp.replay(PROJECT_ROOT / e02.R / folder, {"cooldown_s": c})
+            assign_events(attempts, events, 1.5)
+            rows[c] += [pp.score_attempt(a) for a in attempts if (key, a.index) not in excluded]
+    before, after = (pp.summarize(pd.DataFrame(rows[c])) for c in (0.0, cd))
+    assert before["attempts"] == after["attempts"] == 92
+    assert before["correct"] == after["correct"] == 37 and after["answered"] == 92
+    assert before["attempts_with_duplicates"] == 14 and after["attempts_with_duplicates"] == 0
+    assert [r["answer"] for r in rows[0.0]] == [r["answer"] for r in rows[cd]]   # no first answer changed

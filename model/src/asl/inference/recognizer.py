@@ -170,7 +170,9 @@ class StreamingRecognizer:
         self.smoother = Smoother(smoothing_window, smoothing_min_votes)
         # cooldown_s > 0: a segment whose hand run starts less than cooldown_s after the previous
         # segment's last frame (e.g. the rest of a sign cut at max_segment_s, or hand movement right
-        # after a sign) is still classified but marked suppressed and not emitted. 0 = off.
+        # after a sign) is still classified but marked suppressed and not emitted. 0 = off (the
+        # constructor default; the live default comes from configs/inference.yaml). Rejected
+        # segments never move the cooldown timer (see _finalize).
         self.cooldown_s = float(cooldown_s)
         self._prev_end_t: float | None = None
         self._frames: deque = deque()     # (t, coords, observed, vis, repaired)
@@ -273,7 +275,11 @@ class StreamingRecognizer:
         event = SignEvent(pred, emitted, frames[0][0], frames[-1][0], len(frames), forced,
                           self._last_hand_t, self._active_start, suppressed, self._run_start)
         self._carry = (self._run_start, self._last_hand_t) if forced else None
-        self._prev_end_t = frames[-1][0]
+        # A rejected segment (e.g. a hand flicker too short for the training rules) is not a sign:
+        # it must not start or extend the cooldown, or it could suppress the real sign after it.
+        # Accepted segments, including suppressed continuations, still move the timer.
+        if pred.status != "rejected":
+            self._prev_end_t = frames[-1][0]
         # keep the most recent frames as pre-roll for the next segment
         last_t = self._frames[-1][0]
         self._frames = deque(f for f in self._frames if f[0] >= last_t - self.pre_roll_s)

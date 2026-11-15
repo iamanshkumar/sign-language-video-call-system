@@ -9,8 +9,10 @@ segmentation:                     # live stream -> one segment per sign (isolate
   end_rest_s: 0.4                 # segment ends after this long without hands
   max_segment_s: 4.0              # longer segments are cut and classified
 
-postprocess:                      # defaults = pass-through (raw model output)
+postprocess:                      # threshold and smoothing off (pass-through); cooldown on
   confidence_threshold: 0.0       # below -> status "low_confidence" (not emitted)
-  smoothing_window: 1             # majority vote over the last N accepted predictions
+  smoothing_window: 1             # majority vote over the last N accepted predictions; keep 1 (smoothing off)
   smoothing_min_votes: 1
-  cooldown_s: 0.0                 # >0: a segment starting within this many s of the previous one is classified but not emitted
+  cooldown_s: 0.5                 # a segment starting within this many s of the previous accepted one is classified but not emitted;
+                                  # 0.5 removed 14/14 duplicate attempts with 0 correct answers lost on replay
+                                  # (reports/LIVE_INFERENCE_RELIABILITY_AUDIT.md §4.2). Rejected segments do not restart it.

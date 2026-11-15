@@ -226,6 +226,9 @@ that it helps; it could cut off wide signs).
 1.0 s it removes all duplicates but also suppresses real signs (strict correct 4 → 3, missed 3 → 6),
 because with hands always in view nearly every segment follows the previous one within a second. **Not
 recommended to enable**; the real fix is hands out of view between signs (gated GO + framing).
+*(Note 2026-11-15: at the time of this experiment, the live cooldown default was 0.0 seconds. The current live
+default is 0.5 seconds (`configs/inference.yaml`), chosen later from replays of the gated-GO core sessions; the
+1.0 s session-2 result above is unchanged. See `reports/LIVE_INFERENCE_RELIABILITY_AUDIT.md` §11.)*
 
 **5. Re-evaluation by replay (`scripts/s6_05_replay_session.py`).** Replaying `landmarks.npz` with the
 session's settings reproduces all 39 recorded events exactly (labels, confidences, frames, timing) —
