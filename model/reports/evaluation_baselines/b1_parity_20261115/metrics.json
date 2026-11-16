@@ -1,0 +1,136 @@
+{
+  "recorded": {
+    "all_8_sessions": {
+      "segments": {
+        "total": 194,
+        "accepted": 187,
+        "rejected": 7,
+        "low_confidence": 0,
+        "forced_cut": 47,
+        "suppressed": 0,
+        "emitted": 187,
+        "orphan": 3
+      },
+      "attempts": {
+        "total": 140,
+        "answered": 134,
+        "correct_emitted": 56,
+        "incorrect_emitted": 78,
+        "not_answered": 6,
+        "not_answered_no_segment": 6,
+        "not_answered_with_segments": 0,
+        "attempts_with_duplicates": 19,
+        "duplicate_emissions": 19,
+        "suppressed_segments_after_go": 0,
+        "raw_first_segment_correct": 56
+      }
+    },
+    "core_6_sessions": {
+      "segments": {
+        "total": 138,
+        "accepted": 136,
+        "rejected": 2,
+        "low_confidence": 0,
+        "forced_cut": 31,
+        "suppressed": 0,
+        "emitted": 136,
+        "orphan": 3
+      },
+      "attempts": {
+        "total": 104,
+        "answered": 104,
+        "correct_emitted": 43,
+        "incorrect_emitted": 61,
+        "not_answered": 0,
+        "not_answered_no_segment": 0,
+        "not_answered_with_segments": 0,
+        "attempts_with_duplicates": 17,
+        "duplicate_emissions": 17,
+        "suppressed_segments_after_go": 0,
+        "raw_first_segment_correct": 43
+      }
+    },
+    "core_valid_attempts": {
+      "attempts": {
+        "total": 92,
+        "answered": 92,
+        "correct_emitted": 37,
+        "incorrect_emitted": 55,
+        "not_answered": 0,
+        "not_answered_no_segment": 0,
+        "not_answered_with_segments": 0,
+        "attempts_with_duplicates": 14,
+        "duplicate_emissions": 14,
+        "suppressed_segments_after_go": 0,
+        "raw_first_segment_correct": 37
+      }
+    }
+  },
+  "live_default": {
+    "all_8_sessions": {
+      "segments": {
+        "total": 194,
+        "accepted": 187,
+        "rejected": 7,
+        "low_confidence": 0,
+        "forced_cut": 47,
+        "suppressed": 33,
+        "emitted": 161,
+        "orphan": 3
+      },
+      "attempts": {
+        "total": 140,
+        "answered": 133,
+        "correct_emitted": 56,
+        "incorrect_emitted": 77,
+        "not_answered": 7,
+        "not_answered_no_segment": 6,
+        "not_answered_with_segments": 1,
+        "attempts_with_duplicates": 0,
+        "duplicate_emissions": 0,
+        "suppressed_segments_after_go": 26,
+        "raw_first_segment_correct": 56
+      }
+    },
+    "core_6_sessions": {
+      "segments": {
+        "total": 138,
+        "accepted": 136,
+        "rejected": 2,
+        "low_confidence": 0,
+        "forced_cut": 31,
+        "suppressed": 20,
+        "emitted": 118,
+        "orphan": 3
+      },
+      "attempts": {
+        "total": 104,
+        "answered": 104,
+        "correct_emitted": 43,
+        "incorrect_emitted": 61,
+        "not_answered": 0,
+        "not_answered_no_segment": 0,
+        "not_answered_with_segments": 0,
+        "attempts_with_duplicates": 0,
+        "duplicate_emissions": 0,
+        "suppressed_segments_after_go": 19,
+        "raw_first_segment_correct": 43
+      }
+    },
+    "core_valid_attempts": {
+      "attempts": {
+        "total": 92,
+        "answered": 92,
+        "correct_emitted": 37,
+        "incorrect_emitted": 55,
+        "not_answered": 0,
+        "not_answered_no_segment": 0,
+        "not_answered_with_segments": 0,
+        "attempts_with_duplicates": 0,
+        "duplicate_emissions": 0,
+        "suppressed_segments_after_go": 16,
+        "raw_first_segment_correct": 37
+      }
+    }
+  }
+}

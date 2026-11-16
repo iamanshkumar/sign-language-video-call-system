@@ -1,0 +1,179 @@
+{
+  "kind": "B1 behaviour-parity regression baseline of the current implementation (offline replay); NOT an experimental result and not a new evaluation",
+  "created_utc": "2026-11-15T06:10:08+00:00",
+  "generator": "scripts/ev_00_parity_baseline.py",
+  "git_commit": "be385ddbcf01b9f150d654fbafc1b41eee2173a3",
+  "git_dirty_any": true,
+  "inference_code_and_configs_clean": true,
+  "model": {
+    "default_checkpoint": "models/best_model.pt",
+    "sha256": "49a50ac9a40e15fcecbfb9d6a91974e33619de6880988f289f4a9ae2e67713dd",
+    "class_mapping_sha256": "5d8b200a2c81ef76424834bc64c677048fcd49ff3668ce3500eafd17ea7abed4"
+  },
+  "config_sha256": {
+    "inference.yaml": "d8005ad0a983cd1feee5082b9305b138a24df18f324c4857013b464b86466f15",
+    "step2_landmarks.yaml": "a8bcc94d8afd5b052db83fdf8a58db5c3cbefb80e0627c7d06c7fae9c6d157fb",
+    "step3_sequences.yaml": "a15764687ffe4bc496eae1f091a20f6ed61a4f38cca3c543f72d52e99b3a89a4"
+  },
+  "evaluation_set": {
+    "manifest": "reports/e0/webcam_replay_set/manifest.csv",
+    "manifest_sha256": "81e6941cd42ea4e28ccb911ceda77a8e07ad4e83778d9bb7c8b060cda5b85b5a",
+    "summary_sha256": "ba4a3746e975fbb118a9dedb2a25339b8bee5124e143a8d1406c0b2c72f5da00"
+  },
+  "recordings": {
+    "S2": {
+      "folder": "20261019T075328Z_camera_S01",
+      "core": false,
+      "landmarks_sha256": "d95c1c027b4210c31f27e172ce2759141167c295d0d988330442bf0c19b3db8c",
+      "model_dir": "models/candidates/hands_pose_w30_bilstm_e100_s3",
+      "model_sha256": "49a50ac9a40e15fcecbfb9d6a91974e33619de6880988f289f4a9ae2e67713dd",
+      "recorded_settings": {
+        "pre_roll_s": 0.5,
+        "end_rest_s": 0.4,
+        "max_segment_s": 4.0,
+        "confidence_threshold": 0.0,
+        "smoothing_window": 1,
+        "smoothing_min_votes": 1
+      }
+    },
+    "S3": {
+      "folder": "20261019T084115Z_camera_S01",
+      "core": true,
+      "landmarks_sha256": "ae34bdfea9fdb8975f5821924a60d124b57160fb68d8dc596146b3c70da87515",
+      "model_dir": "models/candidates/hands_pose_w30_bilstm_e100_s3",
+      "model_sha256": "49a50ac9a40e15fcecbfb9d6a91974e33619de6880988f289f4a9ae2e67713dd",
+      "recorded_settings": {
+        "pre_roll_s": 0.5,
+        "end_rest_s": 0.4,
+        "max_segment_s": 4.0,
+        "confidence_threshold": 0.0,
+        "smoothing_window": 1,
+        "smoothing_min_votes": 1,
+        "cooldown_s": 0.0
+      }
+    },
+    "S4": {
+      "folder": "20261020T045903Z_camera_S01",
+      "core": true,
+      "landmarks_sha256": "cc29d3bf27c46270055b37b74d98b5e6ed2d708083ba01f4335d6e2483198953",
+      "model_dir": "models/candidates/hands_pose_w30_bilstm_e100_s3",
+      "model_sha256": "49a50ac9a40e15fcecbfb9d6a91974e33619de6880988f289f4a9ae2e67713dd",
+      "recorded_settings": {
+        "pre_roll_s": 0.5,
+        "end_rest_s": 0.4,
+        "max_segment_s": 4.0,
+        "confidence_threshold": 0.0,
+        "smoothing_window": 1,
+        "smoothing_min_votes": 1,
+        "cooldown_s": 0.0
+      }
+    },
+    "5a": {
+      "folder": "20261020T063535Z_camera_S01",
+      "core": true,
+      "landmarks_sha256": "f98789b557ba848acca5462621400f1e7edd5bbc069793575ff9282ade6135ac",
+      "model_dir": "models/candidates/hands_pose_w30_bilstm_e100_s3",
+      "model_sha256": "49a50ac9a40e15fcecbfb9d6a91974e33619de6880988f289f4a9ae2e67713dd",
+      "recorded_settings": {
+        "pre_roll_s": 0.5,
+        "end_rest_s": 0.4,
+        "max_segment_s": 4.0,
+        "confidence_threshold": 0.0,
+        "smoothing_window": 1,
+        "smoothing_min_votes": 1,
+        "cooldown_s": 0.0
+      }
+    },
+    "5b": {
+      "folder": "20261020T063812Z_camera_S01",
+      "core": true,
+      "landmarks_sha256": "06e9c350eb4ffd4153a8f58b40ffabb1e35153f32ebd264e97d32ac01cba86ac",
+      "model_dir": "models/candidates/hands_pose_w30_bilstm_e100_s3",
+      "model_sha256": "49a50ac9a40e15fcecbfb9d6a91974e33619de6880988f289f4a9ae2e67713dd",
+      "recorded_settings": {
+        "pre_roll_s": 0.5,
+        "end_rest_s": 0.4,
+        "max_segment_s": 4.0,
+        "confidence_threshold": 0.0,
+        "smoothing_window": 1,
+        "smoothing_min_votes": 1,
+        "cooldown_s": 0.0
+      }
+    },
+    "5c-1": {
+      "folder": "20261020T064102Z_camera_S01",
+      "core": true,
+      "landmarks_sha256": "6ec0c188ebba33c44ecdc50c4e901b4ee854989b12a03fed4098138435673c80",
+      "model_dir": "models/candidates/hands_pose_w30_bilstm_e100_s3",
+      "model_sha256": "49a50ac9a40e15fcecbfb9d6a91974e33619de6880988f289f4a9ae2e67713dd",
+      "recorded_settings": {
+        "pre_roll_s": 0.5,
+        "end_rest_s": 0.4,
+        "max_segment_s": 4.0,
+        "confidence_threshold": 0.0,
+        "smoothing_window": 1,
+        "smoothing_min_votes": 1,
+        "cooldown_s": 0.0
+      }
+    },
+    "5c-2": {
+      "folder": "20261020T064353Z_camera_S01",
+      "core": true,
+      "landmarks_sha256": "5108ffb555cee8b501c051f9acf330e3ad3fa190e1b4bde040d0d78e02ed6d81",
+      "model_dir": "models/candidates/hands_pose_w30_bilstm_e100_s3",
+      "model_sha256": "49a50ac9a40e15fcecbfb9d6a91974e33619de6880988f289f4a9ae2e67713dd",
+      "recorded_settings": {
+        "pre_roll_s": 0.5,
+        "end_rest_s": 0.4,
+        "max_segment_s": 4.0,
+        "confidence_threshold": 0.0,
+        "smoothing_window": 1,
+        "smoothing_min_votes": 1,
+        "cooldown_s": 0.0
+      }
+    },
+    "5d": {
+      "folder": "20261020T064645Z_camera_S01",
+      "core": false,
+      "landmarks_sha256": "9c32321203f63b609666c8a85efc8bacd61741a138977c9269b48c0fe6c71df5",
+      "model_dir": "models/candidates/hands_pose_w30_bilstm_e100_s3",
+      "model_sha256": "49a50ac9a40e15fcecbfb9d6a91974e33619de6880988f289f4a9ae2e67713dd",
+      "recorded_settings": {
+        "pre_roll_s": 0.5,
+        "end_rest_s": 0.4,
+        "max_segment_s": 4.0,
+        "confidence_threshold": 0.0,
+        "smoothing_window": 1,
+        "smoothing_min_votes": 1,
+        "cooldown_s": 0.0
+      }
+    }
+  },
+  "configurations": {
+    "recorded": "each session's recorded settings (see recordings.*.recorded_settings)",
+    "live_default": {
+      "cooldown_s": 0.5,
+      "confidence_threshold": 0.0,
+      "smoothing_window": 1,
+      "smoothing_min_votes": 1
+    }
+  },
+  "live_default_matches_configs_inference_yaml_at_generation": true,
+  "grace_s": 1.5,
+  "tolerances": {
+    "confidence_abs": 1e-05,
+    "time_s_abs": 1e-09
+  },
+  "environment": {
+    "python": "3.12.6",
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "numpy": "1.26.4",
+    "torch": "2.14.1",
+    "pandas": "3.0.6"
+  },
+  "notes": [
+    "landmarks.npz are private and git-ignored; the tables here hold only timestamps, labels and probabilities derived from them, like the tracked events.jsonl files",
+    "cooldown_gap_s and raw_status are derived from the events (Phase A rule), not read from the recognizer",
+    "emitted_at_s is the closing frame's time (offline replay), not the live wall clock"
+  ]
+}
