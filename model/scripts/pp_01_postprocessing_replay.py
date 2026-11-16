@@ -30,7 +30,8 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from asl.config import PROJECT_ROOT  # noqa: E402
-from asl.inference.evaluation import Attempt, _signing_start, assign_events  # noqa: E402
+from asl.inference.evaluation import Attempt, assign_events  # noqa: E402
+from asl.inference.evaluation import score_attempt as canonical_score  # noqa: E402
 
 REPLAY_SET = PROJECT_ROOT / "reports" / "e0" / "webcam_replay_set"
 COOLDOWNS = [0.0, 0.5, 1.0]
@@ -47,18 +48,19 @@ def _module(path: Path, name: str):
 
 
 def score_attempt(a: Attempt) -> dict:
-    """User-facing outcome of one attempt from its assigned events (see module docstring)."""
-    post = [(e, at) for e, at in a.events if _signing_start(e) >= a.start_s]
-    emitted = [e for e, _ in post if e.emitted is not None]
-    first = emitted[0] if emitted else None
-    return {"segments_after_go": len(post), "emitted": len(emitted),
-            "answer": first.emitted if first else None,
-            "answer_confidence": first.prediction.confidence if first else None,
-            "correct": bool(first is not None and first.emitted == a.expected),
-            "answered": first is not None, "duplicate_emissions": max(0, len(emitted) - 1),
-            "no_segment": len(post) == 0,
-            "suppressed": sum(1 for e, _ in post if getattr(e, "suppressed", False)),
-            "low_confidence": sum(1 for e, _ in post if e.prediction.status == "low_confidence")}
+    """User-facing outcome of one attempt (see module docstring), in this script's historical column names.
+
+    Delegates to the canonical scorer `asl.inference.evaluation.score_attempt` (scorer v4); the values are the
+    same as this script's earlier inline rule. `no_segment` here means "no segment whose signing started at or
+    after GO" (= canonical `no_segment_after_go`: missed_no_segment or missed_pre_go_only)."""
+    r = canonical_score(a)
+    return {"segments_after_go": r["segments_after_go"], "emitted": r["emitted_after_go"],
+            "answer": r["answer"], "answer_confidence": r["answer_confidence"], "correct": r["correct"],
+            "answered": r["answered"], "duplicate_emissions": r["duplicate_emissions"],
+            # historical meaning of this column: cooldown condition met (rejected segments included); the
+            # canonical scorer also reports cooldown_blocked_after_go (actual suppression)
+            "no_segment": r["no_segment_after_go"], "suppressed": r["cooldown_condition_after_go"],
+            "low_confidence": r["low_confidence_after_go"]}
 
 
 def summarize(rows: pd.DataFrame) -> dict:

@@ -5,7 +5,8 @@
 
 Needs a session recorded with --save-landmarks (landmarks.npz) and prompt times (attempts.csv with
 ready_start_s/start_s/end_s). The saved per-frame landmarks are pushed through StreamingRecognizer
-with the session's settings (plus any overrides) and scored with the current rules. With no
+with the session's settings (plus any overrides) and scored with the canonical emission scorer
+(asl.inference.evaluation.score_attempt, scorer v4). With no
 overrides the replay must reproduce the recorded events exactly - this is checked and reported.
 Output: <session>/replay_<tag>/ (attempts.csv, events.jsonl, summary.json). The session's own files
 are never modified.
@@ -21,7 +22,8 @@ import pandas as pd
 
 from asl.config import PROJECT_ROOT, STEP2_CONFIG, load_yaml
 from asl.inference import SignRecognizer, StreamingRecognizer
-from asl.inference.evaluation import Attempt, assign_events, attempt_row, summarize
+from asl.inference.evaluation import Attempt, assign_events, score_attempt, summarize_scored
+from asl.inference.events import EVENT_SCHEMA_VERSION, write_events
 
 
 def replay(session: Path, overrides: dict) -> tuple[list[tuple], dict, list[Attempt]]:
@@ -78,23 +80,17 @@ def main() -> None:
     recorded = [json.loads(l) for l in (session / "events.jsonl").read_text().splitlines()]
     grace = min(float(np.median([a.start_s - a.ready_start_s for a in attempts])) / 2, 1.5)
     orphans = assign_events(attempts, events, grace)
-    rows = [attempt_row(a) for a in attempts]
-    summary = summarize(rows)
+    rows = [score_attempt(a) for a in attempts]   # canonical emission scorer (scorer v4)
+    summary = summarize_scored(rows)
     summary.update({"source_session": args.session, "settings": settings, "overrides": overrides,
                     "replay_reproduces_recorded_events": matches_recorded(events, recorded) if not overrides else None,
                     "events": len(events), "events_outside_attempts": len(orphans),
+                    "event_schema_version": EVENT_SCHEMA_VERSION, "emitted_at_kind": "replay_closing_frame",
                     "note": "offline replay of saved landmarks; delays exclude live processing time"})
     out = session / f"replay_{args.tag or ('cooldown' + str(args.cooldown_s) if overrides else 'default')}"
     out.mkdir(exist_ok=True)
     pd.DataFrame(rows).to_csv(out / "attempts.csv", index=False)
-    with open(out / "events.jsonl", "w") as f:
-        for e, at in events:
-            p = e.prediction
-            f.write(json.dumps({"emitted_at_s": at, "start_s": e.start_s, "first_hand_s": e.first_hand_s, "run_start_s": e.run_start_s,
-                                "last_hand_s": e.last_hand_s, "end_s": e.end_s, "frames": e.frames, "forced": e.forced,
-                                "suppressed": e.suppressed, "status": p.status, "label": p.label,
-                                "confidence": p.confidence, "reason": p.reason, "emitted": e.emitted,
-                                "top_k": p.top_k}) + "\n")
+    write_events(out / "events.jsonl", events, "replay_closing_frame")  # schema v4, validated per record
     (out / "summary.json").write_text(json.dumps(summary, indent=2, default=str) + "\n")
     print(json.dumps({k: v for k, v in summary.items() if k != "per_sign_accuracy"}, indent=1, default=str))
     print(f"saved to {out.relative_to(PROJECT_ROOT)}")
