@@ -3,7 +3,10 @@
 Webcam evaluation procedure, simulation results, calibration and readiness: `docs/step6_webcam_evaluation.md`.
 Application integration design (proposal): `docs/step7_integration_design.md`.
 
-Status (updated 2026-11-14): candidate exported and validated; **not promoted**. `models/best_model.pt`
+**Update 2026-11-26:** the candidate `hands_pose_w30_bilstm_e100_s3` was promoted with `s4_05` on 2026-11-14
+(after the status below was written) and is now `models/best_model.pt`; the default `model_dir` loads it.
+
+Status (updated 2026-11-14, historical): candidate exported and validated; **not promoted**. `models/best_model.pt`
 still holds the 50-epoch LSTM baseline, which was saved before the preprocessing contract existed and
 has no `preprocessing` key, so `SignRecognizer.load("models")` (the default `model_dir` in
 `configs/inference.yaml`) refuses it with `ModelLoadError`. Use

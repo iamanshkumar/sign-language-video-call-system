@@ -1,4 +1,9 @@
-# Step 7 — Application integration design (proposal; not implemented)
+# Step 7 — Application integration design
+
+**Update 2026-11-26: implemented.** Architecture A below is implemented: the local service
+`src/asl/service/` (`/v1/health`, `/v1/labels`, `WS /v1/sign-stream`) and, in the app, `src/lib/signStream.ts`,
+`src/lib/captions.ts` (the `captions` RTCDataChannel) and the caption gate `src/lib/aslVocabulary.ts`. The text
+below is the original design proposal; "What exists today" describes the app before integration.
 
 Implementation is deferred until the webcam evaluation (docs/step6_webcam_evaluation.md) has been run
 with an unseen signer. This document fixes the inference contract so the service and frontend can be

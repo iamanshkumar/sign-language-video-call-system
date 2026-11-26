@@ -1,133 +1,307 @@
-# Signcall
+# Signcall — Real-Time ASL Recognition and Video Calling System
 
-Signcall is a Next.js video calling app for one-to-one conversations. It uses browser-native WebRTC to send audio and video directly between participants. MongoDB stores short-lived room presence and signaling messages; media does not pass through MongoDB or a hosted calling provider.
+Signcall is a one-to-one browser video-calling application with live captions in both directions. A Deaf or
+hard-of-hearing participant can sign isolated American Sign Language (ASL) words, which a locally running
+recognition service turns into text captions; a hearing participant's speech is transcribed into captions by the
+browser. Captions travel to the other participant over the same peer-to-peer WebRTC connection as the call.
 
-## Requirements
+> **Scope.** ASL recognition classifies **isolated signs** (one word per signing segment, 100-word development
+> vocabulary). It is **not** continuous ASL sentence translation. Only signs that passed a live validation test
+> are sent as captions (currently **"please"**); all other predictions are shown to the signer only.
 
-- Node.js and npm
-- MongoDB, running locally or hosted
-- A modern browser with camera and microphone access
+## Contents
+- [Problem and objectives](#problem-and-objectives)
+- [Implemented features](#implemented-features)
+- [Architecture](#architecture)
+- [Technology stack](#technology-stack)
+- [How it works](#how-it-works)
+- [Repository structure](#repository-structure)
+- [Setup and running](#setup-and-running)
+- [Configuration](#configuration)
+- [API and WebSocket endpoints](#api-and-websocket-endpoints)
+- [Testing](#testing)
+- [Model experiments and results](#model-experiments-and-results)
+- [Known limitations and future work](#known-limitations-and-future-work)
 
-Camera and microphone access works on `localhost` during development and on HTTPS after deployment.
+## Problem and objectives
 
-## Configure
+Video calls between signers and non-signers usually need a human interpreter. The project's objectives were to:
 
-Create `.env.local` in the project root:
+1. build a working one-to-one video call with no third-party calling provider (browser WebRTC, own signalling);
+2. train and evaluate an isolated-sign recogniser from body and hand landmarks, with a reproducible, leakage-safe
+   evaluation protocol;
+3. run that recogniser in real time on the signer's computer and deliver its results as captions inside the call;
+4. offer speech-to-text captions for the hearing participant on a separate path;
+5. report results honestly, separating offline accuracy from live behaviour.
 
-```dotenv
-MONGODB_URI=mongodb://localhost:27017/sign-language
-SESSION_SECRET=replace_with_a_long_random_secret
+## Implemented features
+
+| Area | Feature |
+|---|---|
+| Accounts | Register, sign in, sign out; bcrypt password hashes; HMAC-SHA256-signed, HTTP-only session cookie (7 days) |
+| Rooms | Create a room or join by room ID / invite link; calls and signalling require a signed-in user |
+| Video call | One-to-one WebRTC audio/video, mute/camera toggles, call timer, STUN plus optional TURN relay with short-lived credentials |
+| Signalling | Offer/answer/ICE/leave exchanged through Next.js API routes backed by MongoDB (HTTP polling every 1 s; TTL-expired documents) |
+| Captions | `captions` RTCDataChannel carrying speech and ASL captions; local and remote caption panels |
+| Speech captions | Browser Web Speech API (`en-US`, interim + final results) for a participant who chooses **I speak** |
+| ASL captions | Participant chooses **I sign**; camera frames are streamed to the local FastAPI service, which returns sign events; only validated signs become captions |
+| Signer feedback | Service status, frames per second, hand visibility, framing hints ("move closer / back"), and why a sign was not sent |
+| ML pipeline | Dataset manifest, frozen group-aware split, MediaPipe Holistic landmarks, sequence preparation, LSTM/BiLSTM/Random Forest training, export/promotion with contract checks, streaming inference, evaluation scripts |
+
+## Architecture
+
+```
+ Signer's computer                                                       Other participant
+┌──────────────────────────────────────────────┐                     ┌──────────────────────────┐
+│ Browser (Next.js page, "I sign")             │  WebRTC audio/video │ Browser (Next.js page)   │
+│  • camera track ── JPEG frames (30 fps) ──┐  │◄═══════════════════►│                          │
+│  • captions RTCDataChannel ◄── text ──┐   │  │  "captions" channel │  • shows captions        │
+└───────────────────────────────────────┼───┼──┘◄═══════════════════►│  • speech → captions     │
+          sign events (JSON)            │   ▼ ws://127.0.0.1:8000    └────────────┬─────────────┘
+┌───────────────────────────────────────┴──────────────────┐                      │
+│ Local ASL service (FastAPI, Python)                      │                      │
+│  MediaPipe Holistic → shoulder normalisation → segment → │                      │
+│  resample to 30 frames → BiLSTM → threshold / cooldown   │                      │
+└──────────────────────────────────────────────────────────┘                      │
+                 both browsers ── HTTPS ──► Next.js server (API routes) ◄──────────┘
+                                              │ auth, room presence, signalling, TURN credentials
+                                              ▼
+                                           MongoDB (users, presence, signals)
 ```
 
-Use a unique, random `SESSION_SECRET` with at least 32 characters. Keep `.env.local` private; it is ignored by Git. The old `NEXT_PUBLIC_AGORA_APP_ID` variable is no longer used.
+| Component | Responsibility |
+|---|---|
+| Next.js app (`src/`) | UI, WebRTC peer connection and caption channel, speech recognition, ASL frame capture and caption gate |
+| Next.js API routes (`src/app/api/`) | Authentication, room presence and signalling, ICE/TURN configuration |
+| MongoDB | User accounts; short-lived room presence and signalling messages (TTL indexes). No media is stored |
+| ASL service (`model/src/asl/service/`) | Runs on the signer's machine, bound to `127.0.0.1`; landmarks, preprocessing identical to training, model inference, post-processing |
+| ML pipeline (`model/`) | Data, training, evaluation, export and promotion of the recognition model |
+| coturn (optional, `docker-compose.turn.yml`) | TURN relay for networks where a direct peer-to-peer path is blocked |
 
-## Run locally
+## Technology stack
 
-Start MongoDB, then from the project directory run:
+- **Frontend:** Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4
+- **Web backend:** Next.js route handlers (Node.js), Mongoose 9, MongoDB
+- **Real-time:** WebRTC (media + `RTCDataChannel`), HTTP-polling signalling, STUN, optional coturn TURN
+- **Authentication:** HMAC-SHA256-signed session tokens (`node:crypto`), bcryptjs password hashing
+- **Speech:** Web Speech API (Chrome / Edge)
+- **ASL service:** Python 3.12, FastAPI, Uvicorn, WebSockets
+- **ML:** PyTorch 2 (LSTM / BiLSTM), MediaPipe Holistic 0.10.21, NumPy, pandas, scikit-learn
 
+## How it works
+
+### ASL recognition pipeline
+1. **Capture (browser, `src/lib/signStream.ts`).** When the participant selects **I sign** and the camera is on,
+   frames from the call's own camera track are scaled to 640 px wide, JPEG-encoded and sent with a timestamp over
+   a WebSocket to `ws://127.0.0.1:8000/v1/sign-stream` (≈30 fps, skipping frames when the socket is busy).
+2. **Landmarks (service).** MediaPipe Holistic extracts pose and hand landmarks with the same settings as training.
+3. **Normalisation.** Coordinates are centred on the shoulder midpoint and divided by shoulder width per frame.
+4. **Segmentation.** A segment starts when hands appear (0.5 s pre-roll), ends after 0.4 s without hands, and is cut
+   at 4 s. Each segment is one isolated sign.
+5. **Classification.** The segment is resampled to 30 frames and classified by the BiLSTM into one of 100 words.
+6. **Post-processing.** Predictions below the confidence threshold (0.57, set by the app) are not emitted; a segment
+   starting within 0.5 s of the previous emitted sign is suppressed (cooldown).
+7. **Caption gate (browser, `src/lib/aslVocabulary.ts`).** An emitted sign becomes a caption only if it is in the
+   approved vocabulary and above the threshold. Everything else is shown to the signer as "not sent".
+
+The service refuses to load a checkpoint whose recorded preprocessing differs from the current pipeline.
+
+### Speech captions
+A participant who selects **I speak** uses the browser's Web Speech API (`src/lib/speech.ts`). Interim and final
+transcripts are sent as `source: "speech"` captions. Chrome and Edge send audio to the browser vendor's online speech
+service, so this needs an internet connection. Speech and ASL captions are independent paths that share only the
+caption channel and message format (`src/lib/captions.ts`).
+
+### Video calling and signalling
+Each browser polls `GET /api/signaling/[roomId]` every second to refresh its presence (30 s TTL) and receive queued
+offer, answer, ICE and leave messages; it sends its own with `POST`. Once both peers are present, a standard
+offer/answer exchange establishes the `RTCPeerConnection`. Media flows peer-to-peer and never passes through the
+server or MongoDB. A pre-negotiated data channel (`captions`, id 0) is created by both peers before negotiation.
+
+## Repository structure
+
+```
+├── src/
+│   ├── app/                 # pages (/, /channel/[channel-name]) and API routes (auth, signaling, rtc/turn)
+│   ├── components/          # Call.tsx (call UI, WebRTC, captions) and UI primitives
+│   ├── lib/                 # auth, dbConnect, captions, speech, signStream, aslVocabulary
+│   └── models/              # Mongoose models: User, RoomPresence, RoomSignal
+├── tests/                   # Node test runner tests (ASL caption gate)
+├── docker-compose.turn.yml  # optional local coturn relay
+├── .env.example             # web app environment template (.env.local.example: TURN test values)
+└── model/                   # ML pipeline and ASL inference service (see model/README.md)
+    ├── src/asl/             # data, landmarks, sequences, models, inference, service
+    ├── scripts/             # numbered pipeline, experiment and evaluation scripts
+    ├── configs/             # YAML configs, vocabularies, inference settings
+    ├── docs/                # methodology, evaluation protocol, integration design
+    ├── experiments/         # metrics and predictions of training runs (weights are git-ignored)
+    ├── reports/             # evaluation reports (E0–E4), paper draft and figures
+    ├── models/              # class_mapping.json (tracked); checkpoints are git-ignored
+    └── tests/               # pytest suite
+```
+
+## Setup and running
+
+### Prerequisites
+- Node.js 20.9 or newer and npm
+- MongoDB (local or hosted)
+- Python **3.12** (MediaPipe 0.10.21 has no wheels for newer Python) — only needed for ASL recognition
+- Chrome or Edge with camera and microphone access (camera access works on `localhost` or HTTPS)
+- Optional: Docker, for the local TURN relay
+
+### Web application
 ```bash
 npm install
-npm run dev
+cp .env.example .env.local      # then set MONGODB_URI and SESSION_SECRET
+npm run dev                     # http://localhost:3000
 ```
+Start MongoDB first. Open `http://localhost:3000`, create an account, choose **Create a room** and share the invite
+link. A `localhost` link only works on the same computer; another device needs HTTPS (`npm run dev:https` for a
+self-signed development certificate, or a deployed/tunnelled HTTPS URL). Production build: `npm run build && npm start`.
 
-Open [http://localhost:3000](http://localhost:3000), create an account or sign in, then choose **Create a room**. The app generates a unique room ID and opens its call page. Share the invite link with the other participant, who can open it directly or paste the URL or room ID into **Room ID or invite link**. A legacy link in the form `/?room=ROOM_ID` also opens that room automatically.
-
-Both people must use the same room ID and an app URL they can reach. A `localhost` invite link only works on the same computer; use a deployed HTTPS address for participants on other devices. For local testing over Wi-Fi, `npm run dev` listens on the network and Next allows `192.168.x.x` development origins for HMR. Browsers block camera and microphone access from a plain-HTTP LAN address, so use `localhost` on the development computer or HTTPS for another device.
-
-## How calls connect
-
-WebRTC negotiates the peer-to-peer media connection. The app exchanges offer, answer, and ICE connection messages through `GET`, `POST`, and `DELETE /api/signaling/[roomId]`. MongoDB presence records expire after inactivity, and signaling documents have a TTL index. Camera and microphone streams remain in the browsers and are sent peer-to-peer.
-
-The client uses public STUN servers to find a direct network path. STUN alone cannot connect every network. For calls across restrictive NATs or firewalls, run a TURN relay such as self-hosted coturn, enable its REST-style shared-secret authentication (`use-auth-secret` and `static-auth-secret`), then set `TURN_URLS` and `TURN_SHARED_SECRET` in `.env.local`. The server issues short-lived TURN credentials through `/api/turn` (also available at `/api/rtc/ice-servers`); the shared secret is read only on the server and is never sent to browsers. TURN is a WebRTC network relay, not a hosted calling provider. For local Docker testing, see [Local TURN testing](#local-turn-testing).
-
-## Local TURN testing
-
-Generate a random 32-byte shared secret:
-
+### ASL inference service (signer's computer)
 ```bash
-openssl rand -hex 32
+cd model
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt -r requirements-service.txt
+.venv/bin/pip install -e .
+PYTHONPATH=src .venv/bin/python -m asl.service          # http://127.0.0.1:8000 (port: --port 8001)
+curl -s http://127.0.0.1:8000/v1/health                  # status "ok" and the loaded experiment_id
 ```
+In the call, choose **I sign**. The page connects to the service automatically and retries every 3 s if it is not
+running. The trained checkpoint (`model/models/best_model.pt`) is **not in Git**: copy it into `model/models/`, or
+re-create it with the pipeline in `model/README.md` (training data must be downloaded and extracted first).
 
-PowerShell alternative:
-
-```powershell
-$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-$bytes = New-Object byte[] 32
-$rng.GetBytes($bytes)
--join ($bytes | ForEach-Object { $_.ToString('x2') })
-```
-
-Copy `.env.local.example` to `.env.local` if you do not already have a local environment file. If `.env.local` already exists, preserve its MongoDB and session settings and copy in the TURN/test variables from the example. Replace `TURN_SHARED_SECRET` with the generated value, and use the same value for coturn and the Next.js server. `.env.local` is git-ignored; never commit or share the secret.
-
-Start the local coturn container from the project root:
-
+### Optional TURN relay
+STUN alone cannot connect every network. For local relay testing:
 ```bash
+openssl rand -hex 32            # use as TURN_SHARED_SECRET in .env.local (see .env.local.example)
 docker compose --env-file .env.local -f docker-compose.turn.yml up -d
 ```
+Restart Next.js after changing `.env.local`. With `NEXT_PUBLIC_FORCE_TURN_RELAY=true`, two tabs on the same computer
+must connect through a `relay` candidate (check `chrome://webrtc-internals`). The local container only serves
+browsers on the same computer; for remote participants coturn must run on a publicly reachable address with UDP/TCP
+3478 and UDP 49160–49200 open. Never share `/api/turn` responses: they contain temporary credentials.
 
-If you change or rotate `TURN_SHARED_SECRET`, recreate coturn with the same `.env.local` value and restart Next.js so both services use matching credentials:
+## Configuration
+
+### Environment variables
+Templates: [`.env.example`](.env.example) (web app) and [`.env.local.example`](.env.local.example) (local TURN
+test values). Copy to `.env.local`, which is git-ignored. Never commit real values.
+
+| Variable | Used by | Required | Purpose |
+|---|---|---|---|
+| `MONGODB_URI` | `src/lib/dbConnect.ts` | yes | MongoDB connection string |
+| `SESSION_SECRET` | `src/lib/auth.ts` | yes | HMAC key for session tokens (≥ 32 random characters) |
+| `TURN_URLS` | `/api/rtc/ice-servers` | no | Comma-separated TURN URLs |
+| `TURN_SHARED_SECRET` | `/api/rtc/ice-servers`, coturn | no | coturn `static-auth-secret` (server-side only) |
+| `TURN_CREDENTIAL_TTL_SECONDS` | `/api/rtc/ice-servers` | no | TURN credential lifetime (60–86400, default 3600) |
+| `TURN_EXTERNAL_IP` | `docker-compose.turn.yml` | no | Address coturn advertises (default `127.0.0.1`) |
+| `NEXT_PUBLIC_FORCE_TURN_RELAY` | `Call.tsx` | no | `true` forces relay-only ICE (testing) |
+| `NEXT_PUBLIC_ASL_SERVICE_URL` | `signStream.ts` | no | ASL WebSocket URL (default `ws://127.0.0.1:8000/v1/sign-stream`) |
+| `ASL_MODEL_DIR` | ASL service | no | Checkpoint folder relative to `model/` (default `models`) |
+| `ASL_SERVICE_ALLOWED_ORIGINS` | ASL service | no | Extra comma-separated WebSocket origins (local origins are always allowed) |
+
+`NEXT_PUBLIC_*` values are compiled into the browser bundle; restart `npm run dev` after changing them.
+
+### MongoDB
+Set `MONGODB_URI`, e.g. `mongodb://127.0.0.1:27017/signcall`. Collections are created automatically by Mongoose:
+`users`, `roompresences` and `roomsignals`. Presence and signal documents carry `expiresAt` TTL indexes, so MongoDB
+removes them automatically.
+
+### Model and checkpoint
+| Path | Status |
+|---|---|
+| `model/models/best_model.pt` | **Production.** BiLSTM, hands + pose (261 features), window 30, experiment `hands_pose_w30_bilstm_e100_s3`; promoted 2026-11-14 (previous file backed up in `model/models/backups/`) |
+| `model/models/class_mapping.json` | 100-class label mapping (tracked) |
+| `model/models/candidates/hands_pose_w30_bilstm_e100_augtemp_upperpose_s1/` | **Experimental candidate (E2 s1)**, 221 features; exported and verified, **not promoted** |
+
+Inference settings (segmentation, cooldown, default threshold) are in `model/configs/inference.yaml`; the app sends
+its own confidence threshold (0.57) when a session starts. To try the candidate without changing production:
+```bash
+cd model && ASL_MODEL_DIR=models/candidates/hands_pose_w30_bilstm_e100_augtemp_upperpose_s1 PYTHONPATH=src .venv/bin/python -m asl.service
+```
+`/v1/health` then reports `experiment_id` `…augtemp_upperpose_s1` and `feature_dim` 221. A path that does not exist
+gives HTTP 503 (no silent fallback); an unset variable loads production.
+
+## API and WebSocket endpoints
+
+**Next.js (port 3000)**
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/auth/register` | Create an account |
+| `POST` | `/api/auth/login` | Verify credentials and set the session cookie |
+| `GET` | `/api/auth/me` | Current user (or `null`) |
+| `POST` | `/api/auth/logout` | Clear the session cookie |
+| `GET` | `/api/rtc/ice-servers`, `/api/turn` | STUN servers, plus short-lived TURN credentials for signed-in users when configured |
+| `GET` / `POST` / `DELETE` | `/api/signaling/[roomId]` | Refresh presence and receive messages / send a message / leave (sign-in required) |
+
+**ASL service (`127.0.0.1:8000`)**
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/v1/health` | `ok` with model info (`experiment_id`, `feature_dim`, vocabulary hash) and settings, or 503 `model_unavailable` |
+| `GET` | `/v1/labels` | Class index → word |
+| `WS` | `/v1/sign-stream` | One session: `start` message, then binary frames (8-byte timestamp + JPEG); server sends `ready`, `sign`, `stats` and `error` messages |
+
+## Testing
 
 ```bash
-docker compose --env-file .env.local -f docker-compose.turn.yml down
-docker compose --env-file .env.local -f docker-compose.turn.yml up -d
+npm test                 # Node test runner: ASL caption gate
+npm run lint
+npx tsc --noEmit
+npm run build
+cd model && PYTHONPATH=src .venv/bin/python -m pytest -q
 ```
 
-Check that it is running and inspect its logs:
+Results on 2026-11-26 (this commit): `npm test` 6/6 passed; lint, type check and production build succeeded;
+`pytest` 379 passed (with the local checkpoints present). Some model tests need git-ignored local artifacts (checkpoints, recordings) and are skipped
+on a fresh clone. There are no automated end-to-end tests of a two-browser call; calls and live captions were
+tested manually.
 
-```bash
-docker ps --filter name=coturn
-docker logs coturn
-```
+## Model experiments and results
 
-Restart Next.js after changing `.env.local`; Next.js reads environment variables at startup. Then open [http://localhost:3000/api/turn](http://localhost:3000/api/turn) and confirm it returns JSON with an `iceServers` array containing a `turn:localhost:3478` entry. The response includes temporary credentials, so do not post it publicly.
+Dataset: 100-word development vocabulary (`dev_100`) from a public ASL video dataset; 3,407 train / 725 validation
+/ 706 test clips in a frozen, group-aware split (duplicate and augmented copies kept together). The split is
+**not signer-independent** (the dataset has no signer IDs). Models were selected on validation macro-F1; the test
+split was evaluated once, after development choices were fixed (`model/docs/evaluation_protocol.md`).
 
-Set `NEXT_PUBLIC_FORCE_TURN_RELAY=true` in `.env.local`, restart `npm run dev`, then open two tabs at `http://localhost:3000`, join the same room, and start a call. In `chrome://webrtc-internals`, inspect the selected candidate pair and confirm a `relay` candidate. In development, the browser console also logs the selected local/remote candidate types. Coturn activity is visible with `docker logs coturn`. Set `NEXT_PUBLIC_FORCE_TURN_RELAY=false` and restart Next.js when the relay-only check is complete.
+| Model | Change | Validation (5 seeds) | Test (5 seeds) | Status |
+|---|---|---|---|---|
+| BiLSTM baseline | hands + pose, 261 features | acc 66.6 % | acc 63.9 %, macro-F1 0.634 | Seed 3 is **production** |
+| E1 | + temporal augmentation | macro-F1 0.691 | acc 66.1 % | Met the improvement rule (+0.029 macro-F1, 5/5 seeds) |
+| E2 | E1 + lower-body pose removed (221 features) | macro-F1 0.701 | acc 67.8 % | Non-inferior; seed 1 exported as **candidate**, not promoted |
+| E4 | E2 + spatial augmentation (±5° rotation, ±10 % hand size) | macro-F1 0.704 (+0.003, CI −0.008…+0.015) | not evaluated | **Not adopted** (negative result) |
 
-The Compose network gives coturn a stable container address and maps that private relay address to `TURN_EXTERNAL_IP` (default `127.0.0.1`), which Docker Desktop can forward to the host. The Compose service starts `turnserver` directly because the image entrypoint can consume the short `-n` option as an `echo` flag. The TURN relay ports are mapped without translation. This default works only when both test browsers are on the same computer; `localhost` is not reachable from a participant's other computer or phone.
+- **E4** did not meet the predefined rule (≥ +0.02 macro-F1 and better in ≥ 4/5 seeds): it was better in 3/5 seeds,
+  regressed some strong classes, and its seed 1 was worse than E2 seed 1. It made the model more robust to rotation.
+  Details: `model/reports/e4/README.md`.
+- **Offline ≠ real-world.** On a frozen webcam replay set from one signer (10 of the 100 signs, 92 attempts), top-1
+  was 40.2 % for production and 51.1 % for E2 s1, about 20 points below offline test accuracy. These numbers come
+  from a single, already-inspected development signer and are not a real-world accuracy estimate.
+- Sources: `model/reports/paper/final_test/`, `model/reports/e0/`–`e4/`, `model/models/candidates/*/export_report.json`.
 
-### Test with someone on another computer
+## Known limitations and future work
 
-You can host coturn on your Mac without renting a server only if your home network accepts inbound connections and gives you a public IP. Keep the Mac awake and Docker Desktop running during the call.
+**Limitations**
+- Isolated signs only; no continuous signing, grammar or fingerspelling.
+- Only "please" is approved for captions; other signs did not meet the live validation rule (≥ 8/10 correct, ≤ 1 wrong).
+- Live evidence comes from one signer; accuracy for other signers, cameras and lighting is unknown.
+- Large train–validation gap (≈ 99 % vs ≈ 70 %); offline test accuracy ≈ 64–70 % on 100 classes.
+- The ASL service runs locally on the signer's computer (CPU) and must be started separately; it is not deployed.
+- Speech captions depend on the browser vendor's online service (Chrome/Edge, English only).
+- One-to-one calls only; room links are unlisted rather than invitation-controlled; no rate limiting.
+- Signalling uses 1 s HTTP polling, which adds connection-setup latency.
+- No automated end-to-end call tests.
 
-1. In your router, reserve a stable LAN address for the Mac, then forward **UDP and TCP 3478** plus **UDP 49160–49200** to that Mac address. Allow these ports through the Mac firewall as well.
-2. Find the router's public IPv4 address. Compare it with the WAN address shown in the router: if the router has a private address or an address in `100.64.0.0/10`, your ISP is likely using CGNAT, and ordinary port forwarding will not make coturn reachable.
-3. In `.env.local`, replace the local TURN values with the public address (or a DNS name for the TURN URL):
+**Future work**
+- Signer-independent data and evaluation with new signers; larger vocabulary.
+- Augmentation for hand loss (the largest measured sensitivity) and continuous-signing models.
+- WebSocket signalling, room membership checks and rate limits; packaged deployment of the ASL service.
 
-   ```dotenv
-   TURN_URLS=turn:<PUBLIC_IP>:3478?transport=udp
-   TURN_EXTERNAL_IP=<PUBLIC_IP>
-   ```
-
-   Replace `<PUBLIC_IP>` with the same numeric public IPv4 address in both entries. Keep `TURN_SHARED_SECRET` unchanged and private. A DNS name can replace the IP in `TURN_URLS`, but `TURN_EXTERNAL_IP` must remain the public IP.
-4. Recreate coturn and restart Next.js so both load the new values:
-
-   ```bash
-   docker compose --env-file .env.local -f docker-compose.turn.yml down
-   docker compose --env-file .env.local -f docker-compose.turn.yml up -d
-   npm run dev
-   ```
-
-5. Share the HTTPS app URL (for example, your dev tunnel URL) and the same room link. Test from a participant on a different network, such as cellular data. `NEXT_PUBLIC_FORCE_TURN_RELAY=true` can confirm TURN is being used; restart Next.js after changing it, then set it back to `false` after the check.
-
-The HTTPS tunnel only carries the web app and signaling. Coturn media traffic still connects directly to the public IP over the forwarded UDP ports. If your ISP uses CGNAT, blocks inbound UDP, or your router cannot forward ports, host coturn on a publicly reachable server instead; a local Docker container cannot relay media to remote computers in that network setup. If your public IP changes, update both values and recreate coturn/restart Next.js.
-
-This implementation supports one-to-one calls. Room URLs are unlisted links, not access-controlled invitations, and the signaling endpoint does not currently require a signed-in session. Add server-verified room membership and rate limits before using it as a private production service.
-
-## Troubleshooting
-
-- **The member count stays at 1:** the browser has not received the room presence list. Confirm MongoDB is running and `MONGODB_URI` connects to it in `.env.local`.
-- **`Unexpected token '<' ... is not valid JSON`:** the browser expected a JSON response from `/api/signaling/...` but received an HTML page, commonly a Next.js 404 or error page. Stop the dev server and run `npm run dev` from this project directory so Next.js loads the signaling route. Check the server terminal for the underlying route error.
-- **Room signaling unavailable:** inspect the failed `/api/signaling/...` request in the browser Network panel and the Next.js terminal. MongoDB connection failures are returned as a JSON 503 response.
-- **The other participant appears but video does not connect:** confirm both browsers opened the same room link, allow camera/microphone access, and check whether the networks require a TURN relay.
-- **No TURN relay candidate / ICE server request failed:** make sure Docker Desktop is running and `docker ps --filter name=coturn` shows the coturn container as `Up`; then inspect `docker logs coturn`. The local Compose network must advertise the address in `TURN_EXTERNAL_IP` while using coturn's fixed private container address for relay sockets. Recreate coturn after changing its network settings. For remote computers, make sure `TURN_URLS` uses a publicly reachable address and the router/firewall forwards the coturn listener and relay ports. A dev tunnel forwards the web page, not coturn's UDP media ports; `localhost` and `127.0.0.1` refer to each participant's own computer.
-- **Another device cannot open the invite:** do not use a `localhost` link across devices. Deploy the app over HTTPS and share that public app URL.
-- **Repeated `/_next/webpack-hmr` WebSocket errors:** restart the dev server after changing `next.config.ts`. Keep using the LAN address from the same network; if the computer's address is outside `192.168.x.x`, add its hostname to `allowedDevOrigins` in `next.config.ts`.
-
-## API overview
-
-- `POST /api/auth/register` creates an account.
-- `POST /api/auth/login` verifies credentials and sets a signed, HTTP-only session cookie.
-- `GET /api/auth/me` returns the current account when a valid session is present.
-- `POST /api/auth/logout` clears the session cookie.
-- `GET /api/turn` returns STUN/TURN ICE server configuration with short-lived TURN credentials when configured.
-- `GET`, `POST`, and `DELETE /api/signaling/[roomId]` maintain presence, exchange WebRTC signaling messages, and leave a room.
+## Further documentation
+- [`model/README.md`](model/README.md) — ML pipeline, scripts and current model status
+- [`model/docs/evaluation_protocol.md`](model/docs/evaluation_protocol.md) — evaluation and decision rules
+- [`model/docs/step7_integration_design.md`](model/docs/step7_integration_design.md) — service/app integration contract
+- [`model/reports/`](model/reports) — experiment reports (E0–E4) and paper draft

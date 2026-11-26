@@ -90,3 +90,8 @@ reports/**/*.mov
 reports/**/*.avi
 reports/**/*.mkv
 reports/**/*.webm
+# local live-app / webcam session captures written under experiments/ (one real signer: landmarks, screenshots)
+experiments/**/landmarks.npz
+experiments/live_*/
+experiments/more_ab_*/
+experiments/more_controlled_*/
