@@ -242,11 +242,11 @@ def test_smoother_passthrough_majority_and_no_repeats():
 # ---------------------------------------------------------------- the real exported candidate (local only)
 _CANDS = sorted(p for p in (PROJECT_ROOT / "models" / "candidates").glob("*") if (p / "best_model.pt").exists()) \
     if (PROJECT_ROOT / "models" / "candidates").exists() else []
-CAND = _CANDS[0] if _CANDS else PROJECT_ROOT / "models" / "candidates" / "none"
 
 
-@pytest.mark.skipif(not (CAND / "best_model.pt").exists(), reason="candidate not exported in this checkout")
-def test_real_candidate_reproduces_source_checkpoint_on_test_sequences():
+@pytest.mark.skipif(not _CANDS, reason="candidate not exported in this checkout")
+@pytest.mark.parametrize("cand", _CANDS, ids=[p.name for p in _CANDS])
+def test_real_candidate_reproduces_source_checkpoint_on_test_sequences(cand):
     import pandas as pd
 
     from asl.landmarks.pipeline import load_metadata
@@ -255,16 +255,18 @@ def test_real_candidate_reproduces_source_checkpoint_on_test_sequences():
     from asl.sequences.dataset import SequenceDataset
     from asl.sequences.labels import load_label_mapping
 
-    rec = SignRecognizer.load(CAND / "best_model.pt", CAND / "class_mapping.json", C2, C3)
+    rec = SignRecognizer.load(cand / "best_model.pt", cand / "class_mapping.json", C2, C3)
     src = PROJECT_ROOT / rec.info["source_experiment"]
     meta = json.loads((src / "metadata.json").read_text())
-    ref = build_model(meta["model"], 261, 100, meta["neural_config"])
+    drop = meta.get("dropped_feature_columns") or []  # feature-ablation candidates (e.g. E2) use fewer columns
+    assert list(rec.drop_columns) == drop and rec.feature_dim == meta["feature_dim"] == 261 - len(drop)
+    ref = build_model(meta["model"], meta["feature_dim"], 100, meta["neural_config"])
     load_checkpoint(src / "best.pt", ref)
     st = C3["stores"]["dev100_hp"]
     cf = available_configurations(C2["configurations"], store_groups(load_metadata(PROJECT_ROOT / st["landmarks_dir"])))
     ds = SequenceDataset(pd.read_parquet(PROJECT_ROOT / st["index_dir"] / "index.parquet"),
                          PROJECT_ROOT / st["landmarks_dir"] / "arrays", "test", 30, "hands_pose", cf,
-                         load_label_mapping(PROJECT_ROOT / st["label_mapping"]))
+                         load_label_mapping(PROJECT_ROOT / st["label_mapping"]), drop_columns=drop)
     x = torch.stack([ds[i][0] for i in range(32)])
     with torch.no_grad():
         assert torch.equal(ref.eval()(x), rec.model(x))

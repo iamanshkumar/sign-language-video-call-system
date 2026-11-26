@@ -26,7 +26,7 @@ import torch
 from asl.config import PROJECT_ROOT, STEP2_CONFIG, load_yaml
 from asl.inference.recognizer import SignRecognizer
 from asl.inference.spec import preprocessing_spec, spec_digest
-from asl.landmarks.layout import feature_dim
+from asl.landmarks.layout import feature_dim, feature_names
 from asl.landmarks.pipeline import load_metadata
 from asl.landmarks.storage import available_configurations, store_groups
 from asl.models.experiment import export_model
@@ -58,7 +58,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--experiment", required=True, help="experiment directory, e.g. experiments/dev100_hp/<id>")
     ap.add_argument("--out-dir", default=None, help="default: models/candidates/<experiment_id>")
-    ap.add_argument("--check-samples", type=int, default=64, help="real test sequences for the logits check")
+    ap.add_argument("--check-samples", type=int, default=64, help="real test (or validation) sequences for the logits check")
     args = ap.parse_args()
     c2, c3 = load_yaml(STEP2_CONFIG), load_yaml(STEP3)
     exp = (PROJECT_ROOT / args.experiment).resolve()
@@ -72,6 +72,10 @@ def main() -> None:
     configs = available_configurations(c2["configurations"], store_groups(lmeta))
     profile = profile_for_store(lmeta, c2)
     fc, window = meta["feature_config"], int(meta["window_size"])
+    # feature ablation (e.g. E2): assembled columns removed in training; the candidate records and re-applies them
+    drop = list(meta.get("dropped_feature_columns") or [])
+    # runs trained with --no-test-eval have no predictions_test.csv: compare on validation instead
+    split = "test" if (exp / "predictions_test.csv").exists() else "val"
 
     # ---------------------------------------------------------------- checks before export
     pre = {
@@ -80,7 +84,10 @@ def main() -> None:
         "checkpoint_reload_reproduced_val_f1": bool(meta.get("checkpoint_reload_reproduces_val_f1")),
         "feature_config_available_in_store": fc in configs,
         "groups_match": fc in configs and configs[fc] == meta["groups"],
-        "feature_dim_261": fc in configs and feature_dim(configs[fc]) == meta["feature_dim"] == 261,
+        "feature_dim_261": fc in configs and feature_dim(configs[fc]) == 261 and meta["feature_dim"] == 261 - len(drop),
+        "ablation_columns_match_layout": fc in configs and (not drop or (
+            drop == sorted(set(drop)) and 0 <= drop[0] and drop[-1] < 261
+            and meta.get("dropped_feature_names") == [feature_names(configs[fc])[c] for c in drop])),
         "class_count_matches_mapping": meta["vocabulary_size"] == mapping["num_classes"],
         "label_mapping_hash_matches": meta["label_mapping_sha256"] == mapping["vocabulary_sha256"],
         "window_is_a_configured_window": window in c3["sequences"]["windows"],
@@ -106,7 +113,8 @@ def main() -> None:
         rec = SignRecognizer.load(tmp / "best_model.pt", tmp / "class_mapping.json", c2, c3)  # full load-time checks
         ref.eval()
         index = pd.read_parquet(PROJECT_ROOT / st["index_dir"] / "index.parquet")
-        ds = SequenceDataset(index, PROJECT_ROOT / st["landmarks_dir"] / "arrays", "test", window, fc, configs, mapping)
+        ds = SequenceDataset(index, PROJECT_ROOT / st["landmarks_dir"] / "arrays", split, window, fc, configs, mapping,
+                             drop_columns=drop)
         n = min(args.check_samples, len(ds))
         x = torch.stack([ds[i][0] for i in range(n)])
         with torch.no_grad():
@@ -116,13 +124,13 @@ def main() -> None:
             ra, rb = ref(xr), rec.model(xr)
             all_test = torch.stack([ds[i][0] for i in range(len(ds))])
             pred_all = rec.model(all_test).argmax(1).numpy()
-        stored = pd.read_csv(exp / "predictions_test.csv")
+        stored = pd.read_csv(exp / f"predictions_{split}.csv")
         same_order = stored["sample_id"].tolist() == ds.rows["sample_id"].tolist()
         via_api = [rec.predict_features(ds[i][0].numpy()).index for i in range(n)]
         post = {
-            "logits_identical_on_real_test_sequences": bool(torch.equal(la, lb)),
+            f"logits_identical_on_real_{split}_sequences": bool(torch.equal(la, lb)),
             "logits_identical_on_fixed_random_inputs": bool(torch.equal(ra, rb)),
-            "test_predictions_equal_experiment_predictions": bool(same_order and np.array_equal(pred_all, stored["y_pred"].to_numpy())),
+            f"{split}_predictions_equal_experiment_predictions": bool(same_order and np.array_equal(pred_all, stored["y_pred"].to_numpy())),
             "inference_api_predictions_equal": via_api == la.argmax(1).tolist(),
             "loaded_through_inference_loader": True,
         }
@@ -135,7 +143,7 @@ def main() -> None:
               "metrics": meta["evaluations"], "model_info": {k: v for k, v in info.items() if k != "preprocessing"},
               "storage_profile": profile, "preprocessing_spec_sha256": spec_digest(spec),
               "checks_before_export": pre, "checks_after_export": post,
-              "check_samples": n, "test_sequences_compared": len(ds),
+              "check_samples": n, f"{split}_sequences_compared": len(ds), "dropped_feature_columns": drop,
               "all_checks_pass": all(pre.values()) and all(post.values())}
     (tmp / "export_report.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
     if not report["all_checks_pass"]:

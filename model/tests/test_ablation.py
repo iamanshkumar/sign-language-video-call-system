@@ -62,7 +62,7 @@ def test_columns_removed_identically_in_every_split(store):
         SequenceDataset(idx, arrays, "val", 30, "hands_pose", cfgs, mapping, drop_columns=[261])
 
 
-def test_ablation_run_preflight_metadata_and_no_export(tmp_path, store):
+def test_ablation_run_preflight_metadata_and_export_records_ablation(tmp_path, store):
     idx, arrays, mapping = store
     cfgs = C2["configurations"]
     spec = ExperimentSpec("bilstm", "hands_pose", 30)
@@ -81,9 +81,19 @@ def test_ablation_run_preflight_metadata_and_no_export(tmp_path, store):
     assert meta["dropped_feature_names"][0] == "pose_23_x" and meta["test_evaluated"] is False
     sd = torch.load(d / "best.pt", map_location="cpu", weights_only=True)["state_dict"]
     assert next(v for k, v in sd.items() if "weight_ih_l0" in k).shape[1] == 221
-    with pytest.raises(ValueError, match="feature-ablation"):
-        export_model(d, tmp_path / "export", mapping, cfgs)
-    assert not (tmp_path / "export" / "best_model.pt").exists()
+    # export records exactly which assembled columns training removed (inference re-applies them)
+    info = export_model(d, tmp_path / "export", mapping, cfgs)
+    assert info["input_dim"] == 221 and info["dropped_feature_columns"] == LOWER
+    assert info["dropped_feature_names"] == meta["dropped_feature_names"]
+    ck = torch.load(tmp_path / "export" / "best_model.pt", map_location="cpu", weights_only=True)
+    assert ck["dropped_feature_columns"] == LOWER and ck["input_dim"] == 221
+    # inconsistent ablation metadata is refused, never exported
+    bad = json.loads((d / "metadata.json").read_text())
+    bad["dropped_feature_names"] = list(reversed(bad["dropped_feature_names"]))
+    (d / "metadata.json").write_text(json.dumps(bad))
+    with pytest.raises(ValueError, match="dropped_feature_names"):
+        export_model(d, tmp_path / "export_bad", mapping, cfgs)
+    assert not (tmp_path / "export_bad" / "best_model.pt").exists()
 
 
 def test_default_is_the_full_feature_vector(store):

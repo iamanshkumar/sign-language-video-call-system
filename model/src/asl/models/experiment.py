@@ -365,8 +365,16 @@ def export_model(exp_dir: Path, out_dir: Path, mapping: dict, configurations: di
     meta = json.loads((exp_dir / "metadata.json").read_text())
     if meta["model"] == "rf" or meta.get("checkpoint") != "best.pt":
         raise ValueError("only a neural experiment selected on validation (best.pt) can be exported")
-    if meta.get("dropped_feature_columns"):
-        raise ValueError("a feature-ablation run cannot be exported: inference does not support the reduced feature set")
+    drop = list(meta.get("dropped_feature_columns") or [])
+    if drop:  # feature ablation: record exactly which assembled columns training removed (inference re-applies it)
+        layout = feature_names(configurations[meta["feature_config"]])
+        if (not all(isinstance(c, int) and not isinstance(c, bool) for c in drop) or drop != sorted(set(drop))
+                or drop[0] < 0 or drop[-1] >= len(layout)):
+            raise ValueError("dropped_feature_columns must be unique, sorted indices within the feature layout")
+        if meta.get("dropped_feature_names") != [layout[c] for c in drop]:
+            raise ValueError("recorded dropped_feature_names do not match the current feature layout")
+        if len(layout) - len(drop) != meta["feature_dim"]:
+            raise ValueError("feature_dim does not equal the full feature width minus the dropped columns")
     ck = torch.load(exp_dir / "best.pt", map_location="cpu", weights_only=True)
     words = sorted(mapping["word_to_index"], key=mapping["word_to_index"].get)
     if meta["vocabulary_size"] != len(words) or meta["label_mapping_sha256"] != mapping["vocabulary_sha256"]:
@@ -381,6 +389,9 @@ def export_model(exp_dir: Path, out_dir: Path, mapping: dict, configurations: di
                   "val_macro_f1": ck["val_macro_f1"], "label_mapping_sha256": mapping["vocabulary_sha256"],
                   "source_experiment": _rel(exp_dir), "store": meta["store"], "seed": meta["seed"],
                   "experiment_id": meta["experiment_id"]}
+    if drop:
+        model_info["dropped_feature_columns"] = drop
+        model_info["dropped_feature_names"] = list(meta["dropped_feature_names"])
     if preprocessing is not None:  # how inputs must be built (inference refuses a mismatch)
         model_info["preprocessing"] = preprocessing
     torch.save({"state_dict": ck["state_dict"], **model_info}, out_dir / "best_model.pt")

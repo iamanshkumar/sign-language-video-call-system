@@ -22,7 +22,7 @@ import torch
 from asl.inference.postprocess import ConfidenceFilter, Prediction, Smoother
 from asl.inference.spec import preprocessing_spec, spec_differences
 from asl.landmarks.extract import RawLandmarks, holistic_result_to_frame, make_holistic
-from asl.landmarks.layout import GROUP_INDEX, GROUPS, N_LANDMARKS, SLICES, assemble_features
+from asl.landmarks.layout import GROUP_INDEX, GROUPS, N_LANDMARKS, SLICES, assemble_features, feature_dim, feature_names
 from asl.landmarks.process import preprocess_raw
 from asl.landmarks.storage import apply_profile
 from asl.models.recurrent import build_model
@@ -42,6 +42,28 @@ class InputError(ValueError):
     """An input has the wrong shape or contains invalid values."""
 
 
+def ablated_columns(ck: dict, groups: list[str]) -> tuple[int, ...]:
+    """Feature columns a feature-ablation model was trained without (empty for a full-feature model).
+
+    Training removes them with np.delete right after feature assembly (asl.sequences.dataset.load_sequence);
+    the export records the indices and their names. Both must agree with the current feature layout,
+    otherwise the model would silently receive different features than it was trained on."""
+    cols = ck.get("dropped_feature_columns")
+    names = ck.get("dropped_feature_names")
+    if cols is None:
+        if names is not None:
+            raise ModelLoadError("dropped_feature_names without dropped_feature_columns")
+        return ()
+    if not isinstance(cols, (list, tuple)) or not all(isinstance(c, int) and not isinstance(c, bool) for c in cols):
+        raise ModelLoadError("dropped_feature_columns must be a list of integer column indices")
+    layout = feature_names(groups)
+    if list(cols) != sorted(set(cols)) or (cols and (cols[0] < 0 or cols[-1] >= len(layout))):
+        raise ModelLoadError(f"dropped_feature_columns must be unique, sorted and within [0, {len(layout)})")
+    if cols and (names is None or list(names) != [layout[c] for c in cols]):
+        raise ModelLoadError("dropped_feature_names missing or not matching the current feature layout")
+    return tuple(cols)
+
+
 class SignRecognizer:
     """A loaded, validated model plus the exact preprocessing it was trained with."""
 
@@ -49,6 +71,9 @@ class SignRecognizer:
         self.model, self.info, self.classes = model.eval(), info, classes
         self.window, self.feature_dim = int(info["window"]), int(info["input_dim"])
         self.groups = list(info["groups"])
+        # feature ablation (e.g. E2 upper-body pose): columns removed after assembly, as in training
+        self.drop_columns = tuple(info.get("dropped_feature_columns") or ())
+        self.full_feature_dim = feature_dim(self.groups)
         self.cfg = apply_profile(step2_cfg, info["preprocessing"]["storage_profile"])
         self.top_k = max(1, min(top_k, len(classes)))
 
@@ -82,7 +107,8 @@ class SignRecognizer:
         diff = spec_differences(ck["preprocessing"], current)
         if diff:
             raise ModelLoadError(f"preprocessing differs from training in {diff}; refusing to load")
-        if current["feature_dim"] != ck["input_dim"] or current["groups"] != list(ck["groups"]):
+        drop = ablated_columns(ck, list(ck["groups"]))
+        if current["feature_dim"] - len(drop) != ck["input_dim"] or current["groups"] != list(ck["groups"]):
             raise ModelLoadError("feature dimension / groups of the checkpoint do not match its preprocessing")
         try:
             model = build_model(ck["model"], int(ck["input_dim"]), int(ck["num_classes"]),
@@ -111,6 +137,15 @@ class SignRecognizer:
         top = tuple((self.classes[int(i)], float(c)) for c, i in zip(conf, idx))
         return Prediction("ok", top[0][0], int(idx[0]), top[0][1], top)
 
+    def select_features(self, seq) -> np.ndarray:
+        """Assembled [window, full feature dim] sequence -> the model input (ablated columns removed)."""
+        a = np.asarray(seq)
+        if not self.drop_columns:
+            return a
+        if a.ndim != 2 or a.shape[1] != self.full_feature_dim:
+            raise InputError(f"expected assembled features of width {self.full_feature_dim}, got {a.shape}")
+        return np.ascontiguousarray(np.delete(a, self.drop_columns, axis=1))
+
     def features_from_raw(self, raw: RawLandmarks) -> tuple[np.ndarray | None, dict]:
         """Training preprocessing on raw per-frame landmarks -> ([window, F] or None, stats)."""
         arrays, st = preprocess_raw(raw, self.cfg)
@@ -118,7 +153,7 @@ class SignRecognizer:
             return None, st
         s, e = (int(v) for v in arrays["active_interval"])
         seq = assemble_features(resample_interval(arrays, self.groups, s, e, self.window), self.groups)
-        return seq.astype(np.float32), st
+        return self.select_features(seq).astype(np.float32), st
 
     def predict_raw(self, raw: RawLandmarks) -> Prediction:
         """One clip / segment of raw landmarks -> prediction, or status 'rejected' with the training
