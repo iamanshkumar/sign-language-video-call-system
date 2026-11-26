@@ -1,0 +1,16 @@
+{
+  "samples": 3407,
+  "correct": 3403,
+  "incorrect": 4,
+  "accuracy": 0.9988259465805694,
+  "vocabulary_size": 100,
+  "classes_in_y_true": 100,
+  "classes_evaluated": 100,
+  "macro_precision": 0.9987950664136622,
+  "macro_recall": 0.9987488622488623,
+  "macro_f1": 0.9987526071878675,
+  "weighted_precision": 0.9988613129905001,
+  "weighted_recall": 0.9988259465805694,
+  "weighted_f1": 0.998825594341479,
+  "evaluated_split": "train (selected checkpoint, eval mode; not generalization)"
+}

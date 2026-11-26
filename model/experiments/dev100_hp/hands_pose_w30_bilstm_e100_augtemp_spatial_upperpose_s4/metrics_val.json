@@ -1,0 +1,16 @@
+{
+  "samples": 725,
+  "correct": 514,
+  "incorrect": 211,
+  "accuracy": 0.7089655172413794,
+  "vocabulary_size": 100,
+  "classes_in_y_true": 100,
+  "classes_evaluated": 100,
+  "macro_precision": 0.7265417360417358,
+  "macro_recall": 0.7049682539682539,
+  "macro_f1": 0.7003431647471894,
+  "weighted_precision": 0.7314150715185199,
+  "weighted_recall": 0.7089655172413794,
+  "weighted_f1": 0.7051675171085868,
+  "evaluated_split": "val"
+}

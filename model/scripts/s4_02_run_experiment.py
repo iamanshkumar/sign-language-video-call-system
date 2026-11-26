@@ -36,7 +36,7 @@ def main() -> None:
     ap.add_argument("--dropout", type=float, default=None, help="override neural.dropout (default: config)")
     ap.add_argument("--seed", type=int, default=None,
                     help="override the seed (weights init, dropout, training shuffle order); default: config")
-    ap.add_argument("--augment", choices=["none", "temporal"], default="none",
+    ap.add_argument("--augment", choices=["none", "temporal", "temporal_spatial"], default="none",
                     help="training-only augmentation (asl.sequences.augment); recorded in config.json/metadata")
     ap.add_argument("--no-test-eval", action="store_true",
                     help="build no test Dataset and run no test inference (development runs; docs/evaluation_protocol.md)")
@@ -55,6 +55,12 @@ def main() -> None:
     if args.augment == "temporal":
         from asl.sequences.augment import TemporalAugment, TemporalAugmentConfig
         augment = TemporalAugment(TemporalAugmentConfig(), seed=c4["seed"])
+        c4 = {**c4, "train_augmentation": augment.describe()}
+    elif args.augment == "temporal_spatial":  # E4: the E1 temporal augmentation (same seed/draws) + spatial
+        from asl.sequences.augment import TemporalAugment, TemporalAugmentConfig
+        from asl.sequences.spatial_augment import ComposedAugment, SpatialAugment, SpatialAugmentConfig
+        augment = ComposedAugment(TemporalAugment(TemporalAugmentConfig(), seed=c4["seed"]),
+                                  SpatialAugment(SpatialAugmentConfig(), seed=c4["seed"]))
         c4 = {**c4, "train_augmentation": augment.describe()}
     if args.no_test_eval:
         c4 = {**c4, "evaluate_test": False}

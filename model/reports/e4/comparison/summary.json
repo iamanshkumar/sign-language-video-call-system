@@ -1,0 +1,130 @@
+{
+  "rule": {
+    "mean_f1_change": 0.0029221408106856915,
+    "mean_f1_change_ci": [
+      -0.008313875589307141,
+      0.014937406484909372
+    ],
+    "mean_acc_change": 0.0035862068965517137,
+    "mean_acc_change_ci": [
+      -0.007172413793103427,
+      0.014620689655172426
+    ],
+    "seeds_better": 3,
+    "sign_test_p": 1.0,
+    "classes_with_zero_f1_e4": [],
+    "rule_mean_ge_0.02": false,
+    "rule_ge_4_of_5": false,
+    "rule_no_zero_class": true,
+    "accuracy_comparable_ge_-0.005": true,
+    "improvement_rule_met": false
+  },
+  "breadth": {
+    "classes_better": 53,
+    "classes_worse": 46,
+    "classes_unchanged": 1,
+    "classes_better_by_0.05": 22,
+    "classes_worse_by_0.05": 17,
+    "median_class_change": 0.0071428571428571175,
+    "share_of_total_gain_from_top5_classes": 1.8698177547682917,
+    "strong_classes_e2_f1_ge_0.8": 29,
+    "strong_class_regressions_ge_0.10": [
+      {
+        "word": "bad",
+        "e2_f1": 0.816,
+        "e4_f1": 0.715
+      },
+      {
+        "word": "director",
+        "e2_f1": 0.958,
+        "e4_f1": 0.841
+      },
+      {
+        "word": "fish",
+        "e2_f1": 0.805,
+        "e4_f1": 0.68
+      }
+    ],
+    "strong_classes_mean_change": -0.019907796733354566
+  },
+  "confusions": {
+    "errors_5seeds": {
+      "e2": 1070,
+      "e4": 1057
+    },
+    "distinct_confused_pairs": {
+      "e2": 506,
+      "e4": 488
+    },
+    "pairs_with_ge_3_errors": {
+      "e2": 138,
+      "e4": 135
+    }
+  },
+  "seed1": {
+    "e2_s1": {
+      "acc": 0.7268965517241379,
+      "macro_f1": 0.7224903869780033
+    },
+    "e4_s1": {
+      "acc": 0.7117241379310345,
+      "macro_f1": 0.7080229293410408
+    },
+    "classes_better": 40,
+    "classes_worse": 44,
+    "e4_best_seed_by_val_f1": 2,
+    "e4_best_seed_val_f1": 0.715661913336062
+  },
+  "configs_ok": true,
+  "mean_sd": {
+    "val_macro_f1_mean": {
+      "e2": 0.7011373315725719,
+      "e4": 0.7040594723832576
+    },
+    "val_macro_f1_std": {
+      "e2": 0.017400281064059143,
+      "e4": 0.009800635592487578
+    },
+    "val_accuracy_mean": {
+      "e2": 0.7048275862068966,
+      "e4": 0.7084137931034482
+    },
+    "val_accuracy_std": {
+      "e2": 0.017365073533812638,
+      "e4": 0.009486206269820368
+    },
+    "train_accuracy_mean": {
+      "e2": 0.9903727619606693,
+      "e4": 0.9918990314059289
+    },
+    "train_accuracy_std": {
+      "e2": 0.007607037209293472,
+      "e4": 0.009887523529259798
+    },
+    "train_minus_val_acc_mean": {
+      "e2": 0.2855451757537727,
+      "e4": 0.28348523830248074
+    },
+    "train_minus_val_acc_std": {
+      "e2": 0.012391472855606883,
+      "e4": 0.004647841411395428
+    },
+    "best_epoch_mean": {
+      "e2": 44.8,
+      "e4": 49.0
+    },
+    "best_epoch_std": {
+      "e2": 8.318653737234168,
+      "e4": 8.154753215150045
+    }
+  },
+  "webcam_core_top1_mean": {
+    "e2": 0.43695652173913047,
+    "e4": 0.49565217391304345
+  },
+  "webcam_core_top5_mean": {
+    "e2": 0.6956521739130433,
+    "e4": 0.673913043478261
+  },
+  "note": "validation and webcam development set only; test not evaluated"
+}
