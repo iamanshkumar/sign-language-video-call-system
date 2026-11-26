@@ -1,5 +1,8 @@
 import Call from "@/components/Call";
+import { cookies } from "next/headers";
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { sessionCookie, verifySessionToken } from "@/lib/auth";
 
 interface PageProps {
   params: Promise<Record<string, string>>;
@@ -19,6 +22,11 @@ export default async function ChannelPage({ params }: PageProps) {
         </div>
       </div>
     );
+  }
+
+  // Calls require a signed-in user; the home page signs them in and then opens this room.
+  if (!verifySessionToken((await cookies()).get(sessionCookie.name)?.value)) {
+    redirect(`/?room=${encodeURIComponent(channelName)}`);
   }
 
   return <Call channelName={channelName} />;

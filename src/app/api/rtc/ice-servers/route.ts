@@ -33,7 +33,10 @@ export async function GET() {
     ? Math.min(Math.max(Math.floor(configuredTtl), 60), 86_400)
     : 3600;
   const sessionToken = (await cookies()).get(sessionCookie.name)?.value;
-  const userId = verifySessionToken(sessionToken) ?? "guest";
+  const userId = verifySessionToken(sessionToken);
+  if (!userId) {
+    return NextResponse.json({ iceServers: defaultIceServers }, { headers: { "Cache-Control": "no-store, max-age=0" } });
+  }
   const username = `${Math.floor(Date.now() / 1000) + ttlSeconds}:${userId}`;
   const credential = createHmac("sha1", turnSecret).update(username).digest("base64");
 

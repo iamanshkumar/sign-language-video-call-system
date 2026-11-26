@@ -4,9 +4,11 @@
   "private": true,
   "scripts": {
     "dev": "next dev --hostname 0.0.0.0",
+    "dev:https": "next dev --hostname 0.0.0.0 --experimental-https",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint src next.config.ts"
+    "lint": "eslint src next.config.ts",
+    "test": "node --test \"tests/**/*.test.mjs\""
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

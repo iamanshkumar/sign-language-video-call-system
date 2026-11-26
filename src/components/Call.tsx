@@ -1,10 +1,41 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { readApiJson } from "@/lib/client-api";
+import {
+  CAPTION_CHANNEL_INIT,
+  CAPTION_CHANNEL_LABEL,
+  parseCaptionMessage,
+  upsertCaption,
+  type CaptionEntry,
+  type CaptionMessage,
+} from "@/lib/captions";
+import { useSpeechRecognition, type SpeechTranscript } from "@/lib/speech";
+import { ASL_CONFIDENCE_THRESHOLD, useSignRecognition, type SignResult } from "@/lib/signStream";
+import { APPROVED_ASL_SIGNS, aslCaptionDecision } from "@/lib/aslVocabulary";
+
+// TEMPORARY (Day 1 caption transport test): shows a "Send test caption" button.
+// Remove this flag, sendTestCaption() and the button once speech/ASL captions are wired in.
+const SHOW_TEST_CAPTION_CONTROL = false;
+
+type CaptionChannelState = "none" | "connecting" | "open" | "closed" | "error";
+// "speak": this participant's speech is transcribed and sent as captions.
+// "sign": reserved for the ASL recognition integration (no speech recognition).
+type ParticipantRole = "speak" | "sign" | null;
+
+// Chrome slows timers in a hidden or covered tab (live tests: ASL capture fell to ~1 fps), so ASL capture is
+// paused while the page is hidden instead of feeding the recognizer degraded frames.
+function subscribeToVisibility(onChange: () => void) {
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
+const BACKGROUND_NOTICE_MS = 8000;
+// Shoulder width / frame width: training clips 0.26-0.42; successful live "please" captions 0.305-0.366.
+const FRAMING_TOO_FAR = 0.26;
+const FRAMING_TOO_CLOSE = 0.42;
 
 type SignalType = "offer" | "answer" | "ice" | "leave";
 interface SignalMessage {
@@ -43,6 +74,26 @@ function Icon({ name, className = "" }: React.SVGProps<SVGSVGElement> & { name: 
   return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">{paths[name]}</svg>;
 }
 
+function CaptionList({ captions, emptyText }: { captions: CaptionEntry[]; emptyText: string }) {
+  return (
+    <div className="min-h-[72px] rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm" aria-live="polite">
+      {captions.length === 0
+        ? <p className="text-slate-400">{emptyText}</p>
+        : <ul className="space-y-1.5">
+            {captions.map((caption) => (
+              <li key={caption.id} className="flex items-start gap-2">
+                <span className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${caption.source === "asl" ? "bg-amber-100 text-amber-800" : "bg-sky-100 text-sky-800"}`}>
+                  {caption.source === "asl" ? "ASL" : "Speech"}
+                </span>
+                <span className={caption.final ? "text-slate-900" : "italic text-slate-500"}>{caption.text}</span>
+                {caption.confidence !== undefined && <span className="ml-auto shrink-0 text-xs text-slate-400">{Math.round(caption.confidence * 100)}%</span>}
+              </li>
+            ))}
+          </ul>}
+    </div>
+  );
+}
+
 export default function Call({ channelName }: { channelName: string }) {
   const router = useRouter();
   const [clientId] = useState(() => crypto.randomUUID());
@@ -74,7 +125,16 @@ export default function Call({ channelName }: { channelName: string }) {
   const cursorRef = useRef("");
   const pollBusyRef = useRef(false);
   const offerSentToRef = useRef("");
-  const callStartedAtRef = useRef<number | null>(null);
+  // Set once, by whichever connection-state handler reports "connected" first; never reset.
+  const [callStartedAt, setCallStartedAt] = useState<number | null>(null);
+  const leaveSentRef = useRef(false);
+  const pollErrorRef = useRef<string | null>(null);
+  const leavingRef = useRef(false);
+  const captionChannelRef = useRef<RTCDataChannel | null>(null);
+  const testCaptionCountRef = useRef(0);
+  const [captionChannelState, setCaptionChannelState] = useState<CaptionChannelState>("none");
+  const [localCaptions, setLocalCaptions] = useState<CaptionEntry[]>([]);
+  const [remoteCaptions, setRemoteCaptions] = useState<CaptionEntry[]>([]);
   const signalingUrl = useMemo(() => `/api/signaling/${encodeURIComponent(channelName)}`, [channelName]);
 
   useEffect(() => {
@@ -138,6 +198,31 @@ export default function Call({ channelName }: { channelName: string }) {
     };
   }, []);
 
+  // Callback refs re-attach the current stream whenever a <video>/<audio> element is (re)mounted,
+  // e.g. after the camera is switched off and on, or after the remote tile re-renders.
+  const attachLocalVideo = useCallback((element: HTMLVideoElement | null) => {
+    localVideoRef.current = element;
+    if (element && element.srcObject !== localStreamRef.current) element.srcObject = localStreamRef.current;
+  }, []);
+  const attachRemoteVideo = useCallback((element: HTMLVideoElement | null) => {
+    remoteVideoRef.current = element;
+    const stream = remoteStreamRef.current;
+    if (element && stream && element.srcObject !== stream) {
+      element.srcObject = stream;
+      void element.play().catch(() => undefined);
+    }
+  }, []);
+  const attachRemoteAudio = useCallback((element: HTMLAudioElement | null) => {
+    remoteAudioRef.current = element;
+    const stream = remoteStreamRef.current;
+    if (element && stream && element.srcObject !== stream) {
+      element.srcObject = stream;
+      void element.play()
+        .then(() => setAudioBlocked(false))
+        .catch(() => setAudioBlocked(true));
+    }
+  }, []);
+
   useEffect(() => {
     if (localVideoRef.current) localVideoRef.current.srcObject = localStream;
   }, [localStream]);
@@ -168,6 +253,15 @@ export default function Call({ channelName }: { channelName: string }) {
       throw new Error(data.error || "Could not send a call signal.");
     }
   }, [clientId, signalingUrl]);
+
+  // RTCPeerConnection.close() does not fire "close" on its data channels, so every place that
+  // tears down the peer also drops the caption channel explicitly.
+  const closeCaptionChannel = useCallback(() => {
+    const channel = captionChannelRef.current;
+    captionChannelRef.current = null;
+    channel?.close();
+    setCaptionChannelState("closed");
+  }, []);
 
   const ensurePeer = useCallback((remoteClientId: string) => {
     if (peerRef.current?.clientId === remoteClientId && peerRef.current.connection.signalingState !== "closed") {
@@ -250,7 +344,7 @@ export default function Call({ channelName }: { channelName: string }) {
         iceCheckTimeoutRef.current = null;
         setError("");
         setCallStatus("Connected");
-        if (!callStartedAtRef.current) callStartedAtRef.current = Date.now();
+        setCallStartedAt((previous) => previous ?? Date.now());
         if (process.env.NODE_ENV === "development") {
           void connection.getStats().then((stats) => {
             let selectedPair: RTCIceCandidatePairStats | undefined;
@@ -313,9 +407,42 @@ export default function Call({ channelName }: { channelName: string }) {
         if (iceCheckTimeoutRef.current !== null) window.clearTimeout(iceCheckTimeoutRef.current);
         iceCheckTimeoutRef.current = null;
         setCallStatus("Connected");
+        setCallStartedAt((previous) => previous ?? Date.now());
         setError("");
       }
     };
+    // Captions travel on a pre-negotiated data channel. Both peers create it with the same
+    // label/id here, before any offer or answer is created or applied, so it is part of the
+    // first negotiation and needs no ondatachannel handler.
+    const channel = connection.createDataChannel(CAPTION_CHANNEL_LABEL, CAPTION_CHANNEL_INIT);
+    const isCurrentChannel = () => captionChannelRef.current === channel;
+    channel.onopen = () => {
+      if (isCurrentChannel()) setCaptionChannelState("open");
+    };
+    channel.onclose = () => {
+      if (!isCurrentChannel()) return;
+      captionChannelRef.current = null;
+      setCaptionChannelState("closed");
+    };
+    channel.onerror = (event) => {
+      if (!isCurrentChannel()) return;
+      const detail = "error" in event && event.error instanceof Error ? event.error.message : "unknown error";
+      console.warn(`[Signcall] Caption channel error: ${detail}`);
+      setCaptionChannelState("error");
+    };
+    channel.onmessage = (event: MessageEvent) => {
+      if (!isCurrentChannel()) return;
+      const caption = parseCaptionMessage(event.data);
+      if (!caption) {
+        if (process.env.NODE_ENV === "development") console.warn("[Signcall] Ignored malformed caption message.");
+        return;
+      }
+      setRemoteCaptions((previous) => upsertCaption(previous, caption));
+    };
+    captionChannelRef.current = channel;
+    setCaptionChannelState("connecting");
+    setRemoteCaptions([]);
+
     peerRef.current = { clientId: remoteClientId, connection };
     setCallStatus("Connecting to participant…");
     return connection;
@@ -326,6 +453,7 @@ export default function Call({ channelName }: { channelName: string }) {
       if (peerRef.current?.clientId === message.fromClientId) {
         peerRef.current.connection.close();
         peerRef.current = null;
+        closeCaptionChannel();
         pendingIceRef.current = [];
         offerSentToRef.current = "";
         remoteStreamRef.current = null;
@@ -373,13 +501,13 @@ export default function Call({ channelName }: { channelName: string }) {
       setCallStatus("Finding media route…");
       for (const candidate of pendingIceRef.current.splice(0)) await connection.addIceCandidate(candidate);
     }
-  }, [ensurePeer, sendSignal]);
+  }, [closeCaptionChannel, ensurePeer, sendSignal]);
 
   useEffect(() => {
     if (!clientId || !localStream) return;
     let stopped = false;
     const poll = async () => {
-      if (stopped || pollBusyRef.current) return;
+      if (stopped || leavingRef.current || pollBusyRef.current) return;
       pollBusyRef.current = true;
       try {
         await iceConfigurationPromiseRef.current;
@@ -389,6 +517,16 @@ export default function Call({ channelName }: { channelName: string }) {
         const data = await readApiJson<PresenceResponse>(response, "Room signaling");
         if (!response.ok) throw new Error(data.error || "Could not connect to room signaling.");
         if (stopped) return;
+
+        // Signaling recovered: clear the polling error (only that one) and restore a status
+        // that reflects the peer connection instead of "Room signaling unavailable".
+        if (pollErrorRef.current !== null) {
+          const staleError = pollErrorRef.current;
+          pollErrorRef.current = null;
+          setError((current) => (current === staleError ? "" : current));
+          const state = peerRef.current?.connection.connectionState;
+          setCallStatus(state === "connected" ? "Connected" : peerRef.current ? "Connecting to participant…" : "Waiting for someone to join");
+        }
 
         setParticipants(data.participants);
         const otherPeers = data.participants.filter((participantId) => participantId !== clientId);
@@ -400,6 +538,7 @@ export default function Call({ channelName }: { channelName: string }) {
         if (peerRef.current && !otherPeers.includes(peerRef.current.clientId)) {
           peerRef.current.connection.close();
           peerRef.current = null;
+          closeCaptionChannel();
           pendingIceRef.current = [];
           offerSentToRef.current = "";
           remoteStreamRef.current = null;
@@ -436,8 +575,10 @@ export default function Call({ channelName }: { channelName: string }) {
         }
       } catch (pollError) {
         if (!stopped) {
+          const message = pollError instanceof Error ? pollError.message : "Room signaling is unavailable.";
+          pollErrorRef.current = message;
           setCallStatus("Room signaling unavailable");
-          setError(pollError instanceof Error ? pollError.message : "Room signaling is unavailable.");
+          setError(message);
         }
       } finally {
         pollBusyRef.current = false;
@@ -454,25 +595,163 @@ export default function Call({ channelName }: { channelName: string }) {
       if (iceCheckTimeoutRef.current !== null) window.clearTimeout(iceCheckTimeoutRef.current);
       iceCheckTimeoutRef.current = null;
       peerRef.current = null;
+      closeCaptionChannel();
     };
-  }, [applySignal, clientId, ensurePeer, localStream, sendSignal, signalingUrl]);
+  }, [applySignal, clientId, closeCaptionChannel, ensurePeer, localStream, sendSignal, signalingUrl]);
 
   useEffect(() => {
-    if (!callStartedAtRef.current) return;
+    if (callStartedAt === null) return;
     const timer = window.setInterval(() => {
-      setElapsed(Math.floor((Date.now() - callStartedAtRef.current!) / 1000));
+      setElapsed(Math.floor((Date.now() - callStartedAt) / 1000));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [callStatus]);
+  }, [callStartedAt]);
+
+  // Leave the room exactly once, from "Leave call" or when the page is closed/reloaded.
+  // keepalive lets the request finish while the page unloads; without it the other participant
+  // keeps a stale presence entry for up to 30 s.
+  const sendLeave = useCallback((keepalive: boolean) => {
+    if (leaveSentRef.current || !clientId) return Promise.resolve();
+    leaveSentRef.current = true;
+    return fetch(`${signalingUrl}?clientId=${encodeURIComponent(clientId)}`, { method: "DELETE", keepalive })
+      .then(() => undefined, () => undefined);
+  }, [clientId, signalingUrl]);
+
+  useEffect(() => {
+    const handlePageHide = () => {
+      leavingRef.current = true; // no new polls (a later poll would re-register this client)
+      void sendLeave(true);
+    };
+    window.addEventListener("pagehide", handlePageHide);
+    return () => window.removeEventListener("pagehide", handlePageHide);
+  }, [sendLeave]);
 
   async function endCall() {
-    if (clientId) {
-      await fetch(`${signalingUrl}?clientId=${encodeURIComponent(clientId)}`, { method: "DELETE" }).catch(() => undefined);
+    setRole(null); // stops ASL frame capture immediately (speech is stopped below)
+    // Stop polling and let an in-flight poll finish first: a GET that lands after the DELETE
+    // would re-register this client's presence and leave a 30 s "ghost" for the other peer.
+    leavingRef.current = true;
+    for (let waited = 0; pollBusyRef.current && waited < 3000; waited += 50) {
+      await new Promise((resolve) => window.setTimeout(resolve, 50));
     }
+    await sendLeave(false);
     peerRef.current?.connection.close();
     peerRef.current = null;
+    closeCaptionChannel();
+    resumeSpeechOnUnmuteRef.current = false;
+    speech.stop();
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     router.push("/");
+  }
+
+  /** Send a caption to the other participant and show it under the local video. Returns true if delivered to an open channel. */
+  const sendCaption = useCallback((caption: Omit<CaptionMessage, "type">) => {
+    const message: CaptionMessage = { type: "caption", ...caption };
+    setLocalCaptions((previous) => upsertCaption(previous, message));
+    const channel = captionChannelRef.current;
+    if (!channel || channel.readyState !== "open") return false;
+    try {
+      channel.send(JSON.stringify(message));
+      return true;
+    } catch (sendError) {
+      console.warn("[Signcall] Could not send caption.", sendError);
+      return false;
+    }
+  }, []);
+
+  // ------------------------------------------------------------ speech captions (Web Speech API)
+  const [role, setRole] = useState<ParticipantRole>(null);
+  // Set when listening was paused by muting the microphone, so unmuting resumes it.
+  const resumeSpeechOnUnmuteRef = useRef(false);
+  const handleSpeechTranscript = useCallback((transcript: SpeechTranscript) => {
+    const text = transcript.text.trim();
+    if (!text) return;
+    // sendCaption shows it locally and only sends when the caption channel is open.
+    sendCaption({ source: "speech", text, final: transcript.final, t: Date.now() });
+  }, [sendCaption]);
+  const speech = useSpeechRecognition(handleSpeechTranscript);
+  const speechActive = speech.status === "listening" || speech.status === "starting";
+
+  // ------------------------------------------------------------ ASL captions (local inference service)
+  // Frames are captured only while this participant has chosen "I sign" and the camera is on.
+  const handleSign = useCallback((result: SignResult) => {
+    // Second gate (the hook already filters): unvalidated signs must never reach sendCaption.
+    if (!result.emitted || aslCaptionDecision(result, ASL_CONFIDENCE_THRESHOLD) !== "caption") return;
+    sendCaption({
+      source: "asl",
+      text: result.emitted,
+      ...(result.confidence !== null ? { confidence: result.confidence } : {}),
+      final: true,
+      t: Date.now(),
+    });
+  }, [sendCaption]);
+  const pageVisible = useSyncExternalStore(
+    subscribeToVisibility,
+    () => document.visibilityState === "visible",
+    () => true,
+  );
+  // Shown after returning to the tab, so the signer knows recognition was paused meanwhile.
+  const [backgroundPauseNotice, setBackgroundPauseNotice] = useState(false);
+  useEffect(() => {
+    let timer: number | null = null;
+    const handleVisibility = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
+      if (document.visibilityState === "hidden") {
+        setBackgroundPauseNotice(true);
+      } else {
+        timer = window.setTimeout(() => setBackgroundPauseNotice(false), BACKGROUND_NOTICE_MS);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, []);
+  const signActive = role === "sign" && cameraOn && localStream !== null && pageVisible;
+  const sign = useSignRecognition({ stream: localStream, enabled: signActive, onSign: handleSign });
+
+  function selectRole(next: Exclude<ParticipantRole, null>) {
+    setRole(next);
+    if (next === "sign") {
+      resumeSpeechOnUnmuteRef.current = false;
+      speech.stop();
+      return;
+    }
+    if (speechActive) return;
+    if (!micOn) {
+      resumeSpeechOnUnmuteRef.current = true; // starts when the microphone is turned on
+      return;
+    }
+    speech.start();
+  }
+
+  function toggleListening() {
+    if (speechActive) {
+      resumeSpeechOnUnmuteRef.current = false;
+      speech.stop();
+    } else if (!micOn) {
+      resumeSpeechOnUnmuteRef.current = true;
+    } else {
+      speech.start();
+    }
+  }
+
+  // TEMPORARY (Day 1): alternates ASL/speech test captions; the speech one sends an interim
+  // result first and its final version 700 ms later to exercise interim -> final replacement.
+  function sendTestCaption() {
+    testCaptionCountRef.current += 1;
+    const n = testCaptionCountRef.current;
+    const time = new Date().toLocaleTimeString();
+    if (n % 2 === 1) {
+      sendCaption({ source: "asl", text: `please (test ${n}, ${time})`, confidence: 0.95, final: true, t: Date.now() });
+      return;
+    }
+    sendCaption({ source: "speech", text: `Test caption ${n}…`, final: false, t: Date.now() });
+    window.setTimeout(() => {
+      sendCaption({ source: "speech", text: `Test caption ${n} final (${time})`, final: true, t: Date.now() });
+    }, 700);
   }
 
   async function copyInvite() {
@@ -489,6 +768,15 @@ export default function Call({ channelName }: { channelName: string }) {
     const next = !micOn;
     localStreamRef.current?.getAudioTracks().forEach((track) => { track.enabled = next; });
     setMicOn(next);
+    // Speech recognition captures the microphone separately from the call's audio track,
+    // so muting the call must pause it explicitly (and unmuting resumes it).
+    if (!next && speechActive) {
+      resumeSpeechOnUnmuteRef.current = true;
+      speech.stop();
+    } else if (next && resumeSpeechOnUnmuteRef.current && role === "speak") {
+      resumeSpeechOnUnmuteRef.current = false;
+      speech.start();
+    }
   }
 
   function toggleCamera() {
@@ -499,6 +787,9 @@ export default function Call({ channelName }: { channelName: string }) {
 
   const duration = useMemo(() => `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(elapsed % 60).padStart(2, "0")}`, [elapsed]);
   const otherParticipants = participants.filter((participantId) => participantId !== clientId);
+  // Keep the remote tile mounted while a remote stream exists, so a transient participant-list
+  // update does not unmount the <video>/<audio> elements.
+  const showRemoteTile = otherParticipants.length > 0 || remoteStream !== null;
 
   return (
     <main className="flex min-h-screen flex-col bg-[#f4f7f6] text-slate-900">
@@ -515,27 +806,80 @@ export default function Call({ channelName }: { channelName: string }) {
 
         {error && <div role="alert" className="mb-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm leading-6 text-rose-800">{error}</div>}
 
-        <div className={`grid flex-1 content-center gap-4 ${otherParticipants.length ? "grid-cols-1 xl:grid-cols-2" : "grid-cols-1"}`}>
-          <div className={`group relative overflow-hidden rounded-[26px] bg-[#dfe8e3] shadow-sm ${otherParticipants.length ? "min-h-[320px]" : "min-h-[390px] sm:min-h-[520px]"}`}>
-            {cameraOn && localStream ? <video ref={localVideoRef} autoPlay muted playsInline className="absolute inset-0 h-full w-full object-contain" /> : <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-[#e5eee9] to-[#cbdcd3]"><div className="flex h-24 w-24 items-center justify-center rounded-full bg-white text-3xl font-semibold text-teal-800 shadow-sm">Y</div><p className="mt-4 text-sm font-medium text-slate-600">{localStream ? "Your camera is off" : "Waiting for camera permission…"}</p></div>}
+        <div className={`grid flex-1 content-center gap-4 ${showRemoteTile ? "grid-cols-1 xl:grid-cols-2" : "grid-cols-1"}`}>
+          <div className="flex flex-col gap-2">
+          <div className={`group relative overflow-hidden rounded-[26px] bg-[#dfe8e3] shadow-sm ${showRemoteTile ? "min-h-[320px]" : "min-h-[390px] sm:min-h-[520px]"}`}>
+            {cameraOn && localStream ? <video ref={attachLocalVideo} autoPlay muted playsInline className="absolute inset-0 h-full w-full object-contain" /> : <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-[#e5eee9] to-[#cbdcd3]"><div className="flex h-24 w-24 items-center justify-center rounded-full bg-white text-3xl font-semibold text-teal-800 shadow-sm">Y</div><p className="mt-4 text-sm font-medium text-slate-600">{localStream ? "Your camera is off" : "Waiting for camera permission…"}</p></div>}
             <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950/45 via-transparent to-slate-950/10"/><div className="absolute left-4 top-4 rounded-full border border-white/20 bg-black/25 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md">You</div><div className="absolute bottom-4 left-4 flex items-center gap-2 text-sm font-medium text-white"><span className="h-2 w-2 rounded-full bg-emerald-400"/>You</div>
             {!micOn && <div className="absolute bottom-3 right-3 rounded-full bg-black/35 p-2 text-white"><Icon name="micOff" className="h-4 w-4"/></div>}
           </div>
+          <CaptionList captions={localCaptions} emptyText="Your captions will appear here." />
+          </div>
 
-          {otherParticipants.length > 0 && <div className="relative min-h-[320px] overflow-hidden rounded-[26px] bg-[#dfe8e3] shadow-sm">
-            {remoteStream ? <><video ref={remoteVideoRef} autoPlay muted playsInline className="absolute inset-0 h-full w-full object-contain" /><audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />{audioBlocked && <button type="button" onClick={() => { const audio = remoteAudioRef.current; if (audio) void audio.play().then(() => setAudioBlocked(false)).catch(() => setError("Your browser blocked playback. Check the tab's audio permission and try again.")); }} className="absolute right-4 top-4 rounded-full bg-white px-4 py-2 text-sm font-semibold text-slate-800 shadow-md">Enable sound</button>}</> : <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-[#e8e9f0] to-[#d5d9e7]"><div className="flex h-24 w-24 items-center justify-center rounded-full bg-white text-3xl font-semibold text-indigo-800 shadow-sm">G</div><p className="mt-4 text-sm font-medium text-slate-600">Connecting video…</p></div>}
+          {showRemoteTile && <div className="flex flex-col gap-2">
+          <div className="relative min-h-[320px] overflow-hidden rounded-[26px] bg-[#dfe8e3] shadow-sm">
+            {remoteStream ? <><video ref={attachRemoteVideo} autoPlay muted playsInline className="absolute inset-0 h-full w-full object-contain" /><audio ref={attachRemoteAudio} autoPlay playsInline className="hidden" />{audioBlocked && <button type="button" onClick={() => { const audio = remoteAudioRef.current; if (audio) void audio.play().then(() => setAudioBlocked(false)).catch(() => setError("Your browser blocked playback. Check the tab's audio permission and try again.")); }} className="absolute right-4 top-4 rounded-full bg-white px-4 py-2 text-sm font-semibold text-slate-800 shadow-md">Enable sound</button>}</> : <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-[#e8e9f0] to-[#d5d9e7]"><div className="flex h-24 w-24 items-center justify-center rounded-full bg-white text-3xl font-semibold text-indigo-800 shadow-sm">G</div><p className="mt-4 text-sm font-medium text-slate-600">Connecting video…</p></div>}
             <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950/45 via-transparent to-slate-950/10"/><div className="absolute left-4 top-4 rounded-full border border-white/20 bg-black/25 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md">Guest</div><div className="absolute bottom-4 left-4 flex items-center gap-2 text-sm font-medium text-white"><span className="h-2 w-2 rounded-full bg-emerald-400"/>Participant</div>
+          </div>
+          <CaptionList captions={remoteCaptions} emptyText="The other participant's captions will appear here." />
           </div>}
 
-          {otherParticipants.length === 0 && <div className="absolute bottom-28 left-1/2 hidden -translate-x-1/2 items-center gap-2 rounded-full border border-white/60 bg-white/80 px-4 py-2 text-xs text-slate-500 shadow-sm backdrop-blur-md sm:flex"><span className="flex h-5 w-5 items-center justify-center rounded-full bg-teal-50 text-teal-700">✳</span>{callStatus === "Waiting for someone to join" ? "Share the room link when you’re ready" : callStatus}</div>}
+          {!showRemoteTile && <div className="absolute bottom-28 left-1/2 hidden -translate-x-1/2 items-center gap-2 rounded-full border border-white/60 bg-white/80 px-4 py-2 text-xs text-slate-500 shadow-sm backdrop-blur-md sm:flex"><span className="flex h-5 w-5 items-center justify-center rounded-full bg-teal-50 text-teal-700">✳</span>{callStatus === "Waiting for someone to join" ? "Share the room link when you’re ready" : callStatus}</div>}
         </div>
 
         <div className="mt-5 flex flex-wrap items-center justify-center gap-3 pb-1">
           <Button variant={micOn ? "outline" : "danger"} size="icon" aria-label={micOn ? "Mute microphone" : "Turn microphone on"} aria-pressed={!micOn} onClick={toggleMicrophone}><Icon name={micOn ? "mic" : "micOff"} className="h-5 w-5"/></Button>
           <Button variant={cameraOn ? "outline" : "danger"} size="icon" aria-label={cameraOn ? "Turn camera off" : "Turn camera on"} aria-pressed={!cameraOn} onClick={toggleCamera}><Icon name={cameraOn ? "camera" : "cameraOff"} className="h-5 w-5"/></Button>
           <Button variant="danger" className="rounded-full px-6" onClick={() => void endCall()}><Icon name="phone" className="h-4 w-4 rotate-[135deg]"/>Leave call</Button>
+          {SHOW_TEST_CAPTION_CONTROL && <Button variant="outline" onClick={sendTestCaption}>Send test caption</Button>}
         </div>
-        <p className="mt-3 text-center text-xs text-slate-400">Peer-to-peer video. Keep your hands visible and gestures in frame.</p>
+
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-sm">
+          <span className="font-medium text-slate-600">Your role:</span>
+          <div className="flex rounded-xl bg-slate-100 p-1" role="radiogroup" aria-label="Your role in this call">
+            <button type="button" role="radio" aria-checked={role === "speak"} onClick={() => selectRole("speak")} className={`min-h-9 rounded-lg px-3 font-semibold transition ${role === "speak" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>I speak</button>
+            <button type="button" role="radio" aria-checked={role === "sign"} onClick={() => selectRole("sign")} className={`min-h-9 rounded-lg px-3 font-semibold transition ${role === "sign" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>I sign</button>
+          </div>
+          {role === "speak" && <>
+            <span className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600">
+              <span className={`h-2 w-2 rounded-full ${speech.status === "listening" ? "bg-emerald-500" : speech.status === "starting" ? "animate-pulse bg-amber-400" : speech.status === "error" ? "bg-rose-500" : "bg-slate-300"}`} />
+              Speech: {speech.status === "listening" ? "listening" : speech.status === "starting" ? "starting…" : speech.status === "error" ? "error" : "inactive"}
+            </span>
+            <Button variant={speechActive ? "danger" : "secondary"} className="min-h-9 py-1.5" onClick={toggleListening} disabled={speech.supported === false}>{speechActive ? "Stop listening" : "Start listening"}</Button>
+          </>}
+        </div>
+        {role === "speak" && <div className="mx-auto mt-2 max-w-2xl space-y-1 text-center text-xs leading-5">
+          {speech.supported === false && <p role="alert" className="text-rose-700">Speech recognition is not available in this browser. Use Google Chrome or Microsoft Edge on a computer.</p>}
+          {speech.error && speech.supported !== false && <p role="alert" className="text-rose-700">{speech.error}</p>}
+          {!micOn && <p className="text-amber-700">Your microphone is muted, so nothing is transcribed.</p>}
+          {speechActive && captionChannelState !== "open" && <p className="text-amber-700">No participant is connected, so captions are shown only to you.</p>}
+          <p className="text-slate-400">Speech captions use your browser&apos;s online speech service (Chrome or Edge) and need an internet connection. Use headphones so the other person&apos;s voice is not transcribed.</p>
+        </div>}
+        {role === "sign" && <div className="mx-auto mt-2 max-w-2xl space-y-1 text-center text-xs leading-5" aria-live="polite">
+          <p className="flex flex-wrap items-center justify-center gap-2 text-slate-600">
+            <span className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5">
+              <span className={`h-2 w-2 rounded-full ${!signActive ? "bg-slate-300" : sign.status === "ready" ? "bg-emerald-500" : sign.status === "connecting" ? "animate-pulse bg-amber-400" : "bg-rose-500"}`} />
+              ASL: {!signActive ? (!cameraOn ? "paused (camera off)" : !pageVisible ? "paused (tab in background)" : "off") : sign.status === "ready" ? (sign.stats?.segment_open ? "sign detected…" : "watching") : sign.status === "connecting" ? "connecting…" : sign.status === "unavailable" ? "service unavailable" : "error"}
+            </span>
+            {signActive && sign.status === "ready" && sign.stats && <span className="text-slate-400">{sign.stats.fps_processed} fps · hands {sign.stats.hands_visible > 0 ? "visible" : "not visible"}</span>}
+          </p>
+          {signActive && sign.message && <p role="alert" className="text-rose-700">{sign.message}</p>}
+          {backgroundPauseNotice && <p role="status" className="text-amber-700">ASL recognition was paused while this tab was in the background. Keep the call tab in front while you sign.</p>}
+          {signActive && sign.status === "ready" && sign.stats && sign.stats.fps_processed > 0 && sign.stats.fps_processed < 24 && <p className="text-amber-700">Only {sign.stats.fps_processed} frames per second are being recognised; the model works best near 30. Close other heavy apps or tabs.</p>}
+          {signActive && sign.status === "ready" && sign.stats?.shoulder_width_ratio != null && sign.stats.shoulder_width_ratio < FRAMING_TOO_FAR && <p className="text-amber-700">Move closer to the camera: keep your upper body and both hands in frame.</p>}
+          {signActive && sign.status === "ready" && sign.stats?.shoulder_width_ratio != null && sign.stats.shoulder_width_ratio > FRAMING_TOO_CLOSE && <p className="text-amber-700">You are very close to the camera: move back a little so your chest and both hands are visible.</p>}
+          {signActive && sign.last && aslCaptionDecision(sign.last, ASL_CONFIDENCE_THRESHOLD) !== "caption" && <p className="text-slate-500">
+            {aslCaptionDecision(sign.last, ASL_CONFIDENCE_THRESHOLD) === "unapproved"
+              ? `Not sent: “${sign.last.emitted}” (${Math.round((sign.last.confidence ?? 0) * 100)}%) is not in the validated sign list (${APPROVED_ASL_SIGNS.join(", ")}).`
+              : sign.last.status === "low_confidence" && sign.last.label
+              ? `Not sent: “${sign.last.label}” was only ${Math.round((sign.last.confidence ?? 0) * 100)}% confident (needs ${Math.round(ASL_CONFIDENCE_THRESHOLD * 100)}%). Try the sign again.`
+              : sign.last.status === "rejected"
+                ? "Not sent: that movement was too short or the hands were not visible enough to recognise."
+                : sign.last.emit_block_reason === "cooldown_suppressed" ? "Not sent: repeated too quickly after the previous sign." : "Not sent."}
+          </p>}
+          <p className="text-slate-400">Recognises isolated signs (not full ASL translation). Captions are sent only for validated signs: {APPROVED_ASL_SIGNS.join(", ")}. Sign one word, then lower your hands. Speech recognition is off for you.</p>
+        </div>}
+        <p className="mt-3 text-center text-xs text-slate-400">Peer-to-peer video. Keep your hands visible and gestures in frame. · Captions: {captionChannelState === "none" ? "waiting for participant" : captionChannelState}</p>
       </section>
     </main>
   );

@@ -1,5 +1,7 @@
 import mongoose from "mongoose";
+import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { sessionCookie, verifySessionToken } from "@/lib/auth";
 import { dbConnect } from "@/lib/dbConnect";
 import { RoomPresence } from "@/models/RoomPresence";
 import { RoomSignal, type RoomSignalType } from "@/models/RoomSignal";
@@ -20,6 +22,12 @@ function validIds(roomId: string, clientId: string) {
   return ROOM_ID_PATTERN.test(roomId) && CLIENT_ID_PATTERN.test(clientId);
 }
 
+/** Room signaling is only for signed-in users (same session cookie as /api/auth/me). */
+async function unauthorized() {
+  if (verifySessionToken((await cookies()).get(sessionCookie.name)?.value)) return null;
+  return NextResponse.json({ error: "Your session has ended. Sign in again to join this call." }, { status: 401 });
+}
+
 function errorResponse(error: unknown) {
   console.error("WebRTC signaling request failed", error);
   return NextResponse.json(
@@ -29,6 +37,8 @@ function errorResponse(error: unknown) {
 }
 
 export async function GET(request: Request, { params }: RouteContext) {
+  const denied = await unauthorized();
+  if (denied) return denied;
   const { roomId } = await params;
   const url = new URL(request.url);
   const clientId = url.searchParams.get("clientId") ?? "";
@@ -78,6 +88,8 @@ export async function GET(request: Request, { params }: RouteContext) {
 }
 
 export async function POST(request: Request, { params }: RouteContext) {
+  const denied = await unauthorized();
+  if (denied) return denied;
   const { roomId } = await params;
   try {
     const body = await request.json();
@@ -108,6 +120,8 @@ export async function POST(request: Request, { params }: RouteContext) {
 }
 
 export async function DELETE(request: Request, { params }: RouteContext) {
+  const denied = await unauthorized();
+  if (denied) return denied;
   const { roomId } = await params;
   const clientId = new URL(request.url).searchParams.get("clientId") ?? "";
   if (!validIds(roomId, clientId)) {

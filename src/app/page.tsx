@@ -10,6 +10,8 @@ import { Input } from "@/components/ui/input";
 import { readApiJson } from "@/lib/client-api";
 
 type AuthMode = "login" | "register";
+interface SessionUser { name: string; email?: string }
+const ROOM_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 function Mark({ className = "" }: { className?: string }) {
   return (
@@ -32,17 +34,35 @@ export default function Home() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(false);
+  // undefined while the existing session is being checked; null when signed out.
+  const [user, setUser] = useState<SessionUser | null | undefined>(undefined);
+  const [inviteRoom, setInviteRoom] = useState<string | null>(null);
 
   useEffect(() => {
-    const inviteRoom = new URLSearchParams(window.location.search).get("room");
-    if (!inviteRoom) return;
+    let cancelled = false;
+    const roomParam = new URLSearchParams(window.location.search).get("room");
+    const linkMatch = roomParam?.match(/^(?:https?:\/\/[^/]+)?\/?channel\/([a-zA-Z0-9_-]{1,64})\/?(?:[?#].*)?$/);
+    const roomId = roomParam ? linkMatch?.[1] ?? roomParam : null;
+    const validRoom = roomId && ROOM_ID_PATTERN.test(roomId) ? roomId : null;
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((response) => readApiJson<{ user?: SessionUser | null }>(response, "Session check"))
+      .then((data) => {
+        if (cancelled) return;
+        setInviteRoom(validRoom);
+        setUser(data.user ?? null);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setInviteRoom(validRoom);
+        setUser(null);
+      });
+    return () => { cancelled = true; };
+  }, []);
 
-    const linkMatch = inviteRoom.match(/^(?:https?:\/\/[^/]+)?\/?channel\/([a-zA-Z0-9_-]{1,64})\/?(?:[?#].*)?$/);
-    const roomId = linkMatch?.[1] ?? inviteRoom;
-    if (/^[a-zA-Z0-9_-]{1,64}$/.test(roomId)) {
-      router.replace(`/channel/${encodeURIComponent(roomId)}`);
-    }
-  }, [router]);
+  // An invite link (/?room=...) opens the room once the user is signed in.
+  useEffect(() => {
+    if (user && inviteRoom) router.replace(`/channel/${encodeURIComponent(inviteRoom)}`);
+  }, [inviteRoom, router, user]);
 
   async function handleAuth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -62,13 +82,21 @@ export default function Home() {
         setMode("login");
         setPassword("");
       } else {
-        setNotice(`Welcome, ${data.user.name.split(" ")[0]}. Pick a room to continue.`);
+        setNotice(inviteRoom ? "Signed in. Opening the room…" : `Welcome, ${data.user.name.split(" ")[0]}. Pick a room to continue.`);
+        setUser(data.user);
       }
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Something went wrong.");
     } finally {
       setLoading(false);
     }
+  }
+
+  async function handleSignOut() {
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+    setUser(null);
+    setPassword("");
+    setNotice("You have signed out.");
   }
 
   function handleJoin(event: FormEvent<HTMLFormElement>) {
@@ -132,30 +160,41 @@ export default function Home() {
 
           <Card className="relative p-6 sm:p-8">
             <div className="absolute -right-3 -top-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#f2d9ba] text-xl shadow-sm" aria-hidden="true">✋</div>
-            <div className="mb-6 flex rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Account access">
-              <button type="button" role="tab" aria-selected={mode === "login"} onClick={() => { setMode("login"); setError(""); setNotice(""); }} className={`min-h-10 flex-1 rounded-lg text-sm font-semibold transition ${mode === "login" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>Sign in</button>
-              <button type="button" role="tab" aria-selected={mode === "register"} onClick={() => { setMode("register"); setError(""); setNotice(""); }} className={`min-h-10 flex-1 rounded-lg text-sm font-semibold transition ${mode === "register" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>Create account</button>
-            </div>
-            <h2 className="text-2xl font-semibold tracking-tight">{mode === "login" ? "Welcome back" : "Join the conversation"}</h2>
-            <p className="mt-1 text-sm leading-6 text-slate-500">{mode === "login" ? "Sign in to start or join a video call." : "A few details and you’ll be ready to connect."}</p>
+            {user === undefined && <p className="text-sm text-slate-500">Checking your session…</p>}
+            {user === null && <>
+              <div className="mb-6 flex rounded-xl bg-slate-100 p-1" role="tablist" aria-label="Account access">
+                <button type="button" role="tab" aria-selected={mode === "login"} onClick={() => { setMode("login"); setError(""); setNotice(""); }} className={`min-h-10 flex-1 rounded-lg text-sm font-semibold transition ${mode === "login" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>Sign in</button>
+                <button type="button" role="tab" aria-selected={mode === "register"} onClick={() => { setMode("register"); setError(""); setNotice(""); }} className={`min-h-10 flex-1 rounded-lg text-sm font-semibold transition ${mode === "register" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}>Create account</button>
+              </div>
+              <h2 className="text-2xl font-semibold tracking-tight">{mode === "login" ? "Welcome back" : "Join the conversation"}</h2>
+              <p className="mt-1 text-sm leading-6 text-slate-500">{mode === "login" ? "Sign in to start or join a video call." : "A few details and you’ll be ready to connect."}</p>
 
-            <form onSubmit={handleAuth} className="mt-6 space-y-4">
-              {mode === "register" && <div><FieldLabel htmlFor="name">Your name</FieldLabel><Input id="name" name="name" autoComplete="name" placeholder="Alex Morgan" value={name} onChange={(event) => setName(event.target.value)} required minLength={2} maxLength={80} /></div>}
-              <div><FieldLabel htmlFor="email">Email address</FieldLabel><Input id="email" name="email" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} /></div>
-              <div><FieldLabel htmlFor="password">Password</FieldLabel><Input id="password" name="password" type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} placeholder="At least 8 characters" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={8} maxLength={72} /></div>
-              {error && <p role="alert" className="rounded-xl bg-rose-50 px-3.5 py-3 text-sm text-rose-700">{error}</p>}
-              {notice && <p role="status" className="rounded-xl bg-emerald-50 px-3.5 py-3 text-sm text-emerald-800">{notice}</p>}
-              <Button className="w-full" type="submit" disabled={loading}>{loading ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}<span aria-hidden="true">→</span></Button>
-            </form>
+              <form onSubmit={handleAuth} className="mt-6 space-y-4">
+                {mode === "register" && <div><FieldLabel htmlFor="name">Your name</FieldLabel><Input id="name" name="name" autoComplete="name" placeholder="Alex Morgan" value={name} onChange={(event) => setName(event.target.value)} required minLength={2} maxLength={80} /></div>}
+                <div><FieldLabel htmlFor="email">Email address</FieldLabel><Input id="email" name="email" type="email" autoComplete="email" placeholder="you@example.com" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} /></div>
+                <div><FieldLabel htmlFor="password">Password</FieldLabel><Input id="password" name="password" type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} placeholder="At least 8 characters" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={8} maxLength={72} /></div>
+                {error && <p role="alert" className="rounded-xl bg-rose-50 px-3.5 py-3 text-sm text-rose-700">{error}</p>}
+                {notice && <p role="status" className="rounded-xl bg-emerald-50 px-3.5 py-3 text-sm text-emerald-800">{notice}</p>}
+                <Button className="w-full" type="submit" disabled={loading}>{loading ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}<span aria-hidden="true">→</span></Button>
+              </form>
+            </>}
+            {user && <div className="flex flex-wrap items-center justify-between gap-3">
+              <div><h2 className="text-2xl font-semibold tracking-tight">Hi, {user.name.split(" ")[0]}</h2><p className="mt-1 text-sm text-slate-500">Start a room or join one you were invited to.</p></div>
+              <Button type="button" variant="ghost" onClick={() => void handleSignOut()}>Sign out</Button>
+            </div>}
+            {user && notice && <p role="status" className="mt-4 rounded-xl bg-emerald-50 px-3.5 py-3 text-sm text-emerald-800">{notice}</p>}
+            {user && error && <p role="alert" className="mt-4 rounded-xl bg-rose-50 px-3.5 py-3 text-sm text-rose-700">{error}</p>}
 
-            <div className="my-6 flex items-center gap-3"><span className="h-px flex-1 bg-slate-200"/><span className="text-xs font-medium uppercase tracking-wider text-slate-400">or jump into a room</span><span className="h-px flex-1 bg-slate-200"/></div>
-            <Button type="button" className="w-full" onClick={handleCreateRoom}>Create a room <span aria-hidden="true">✳</span></Button>
-            <p className="mt-2 text-center text-xs text-slate-400">We’ll make a private room link for you to share.</p>
-            <div className="my-5 flex items-center gap-3"><span className="h-px flex-1 bg-slate-200"/><span className="text-xs font-medium uppercase tracking-wider text-slate-400">or join an existing room</span><span className="h-px flex-1 bg-slate-200"/></div>
-            <form onSubmit={handleJoin} className="space-y-3">
-              <div><FieldLabel htmlFor="room">Room ID or invite link</FieldLabel><Input id="room" name="room" placeholder="Paste the room link or ID" value={room} onChange={(event) => { setRoom(event.target.value); if (error) setError(""); }} maxLength={512} /></div>
-              <Button type="submit" variant="outline" className="w-full">Join a call <span className="text-teal-700" aria-hidden="true">↗</span></Button>
-            </form>
+            {user ? <>
+              <div className="my-6 flex items-center gap-3"><span className="h-px flex-1 bg-slate-200"/><span className="text-xs font-medium uppercase tracking-wider text-slate-400">or jump into a room</span><span className="h-px flex-1 bg-slate-200"/></div>
+              <Button type="button" className="w-full" onClick={handleCreateRoom}>Create a room <span aria-hidden="true">✳</span></Button>
+              <p className="mt-2 text-center text-xs text-slate-400">We’ll make a private room link for you to share.</p>
+              <div className="my-5 flex items-center gap-3"><span className="h-px flex-1 bg-slate-200"/><span className="text-xs font-medium uppercase tracking-wider text-slate-400">or join an existing room</span><span className="h-px flex-1 bg-slate-200"/></div>
+              <form onSubmit={handleJoin} className="space-y-3">
+                <div><FieldLabel htmlFor="room">Room ID or invite link</FieldLabel><Input id="room" name="room" placeholder="Paste the room link or ID" value={room} onChange={(event) => { setRoom(event.target.value); if (error) setError(""); }} maxLength={512} /></div>
+                <Button type="submit" variant="outline" className="w-full">Join a call <span className="text-teal-700" aria-hidden="true">↗</span></Button>
+              </form>
+            </> : user === null && <p className="mt-6 text-center text-sm text-slate-500">{inviteRoom ? `Sign in to join room ${inviteRoom}.` : "Sign in to create or join a call."}</p>}
             <p className="mt-5 text-center text-xs leading-5 text-slate-400">By continuing, you agree to use Signcall respectfully and keep conversations private.</p>
           </Card>
         </section>
