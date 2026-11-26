@@ -1,0 +1,7 @@
+# Extra packages for the local ASL inference service (src/asl/service), on top of requirements.txt.
+# Installed into the same .venv:  .venv/bin/python -m pip install -r requirements-service.txt
+# The research pipeline (training, evaluation) does not need these.
+fastapi==0.165.0
+uvicorn==0.54.0
+websockets==17.4
+httpx==0.28.1        # FastAPI TestClient (tests/test_service.py)
